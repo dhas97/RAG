@@ -76,8 +76,18 @@ export default function DocumentUpload({ onUploadSuccess, refreshKey }) {
         method: 'POST',
         body: formData,
       })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error || 'Upload failed')
+      const contentType = res.headers.get('content-type') || ''
+      const data = contentType.includes('application/json')
+        ? await res.json().catch(() => null)
+        : null
+      if (!res.ok) {
+        throw new Error(
+          data?.error ||
+            data?.detail ||
+            `Upload failed (HTTP ${res.status}). Check the backend logs for details.`,
+        )
+      }
+      if (!data) throw new Error('The server returned an invalid upload response.')
 
       // Start polling for progress — backend returns 202 immediately
       pollStatus(data.id, file.name)

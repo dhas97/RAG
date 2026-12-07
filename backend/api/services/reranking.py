@@ -22,7 +22,7 @@ BATCH SCORING STRATEGY:
 
 import json
 import google.generativeai as genai
-from django.conf import settings
+from api.config import settings
 
 
 def rerank_chunks(question: str, chunks: list, top_k: int) -> list:
@@ -35,7 +35,7 @@ def rerank_chunks(question: str, chunks: list, top_k: int) -> list:
     if not chunks or len(chunks) <= top_k:
         return chunks[:top_k]
 
-    genai.configure(api_key=settings.GEMINI_API_KEY)
+    genai.configure(api_key=settings.gemini_api_key)
     model = genai.GenerativeModel(
         "gemini-2.5-flash",
         generation_config=genai.GenerationConfig(temperature=0.0, max_output_tokens=256),

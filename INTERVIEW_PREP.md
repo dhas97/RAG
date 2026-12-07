@@ -1,5 +1,9 @@
 # Interview Preparation — Advanced RAG Document Assistant
 
+> **Current backend:** FastAPI + SQLAlchemy + PostgreSQL/pgvector. Some later
+> Q&A material still describes the original Django/SQLite prototype and is
+> historical, not a description of the current implementation.
+
 ---
 
 ## TABLE OF CONTENTS
@@ -12,7 +16,7 @@
 6. [Reranking](#6-reranking)
 7. [Embeddings & pgvector](#7-embeddings--pgvector)
 8. [Citations & Evaluation](#8-citations--evaluation)
-9. [Backend — Django & REST API](#9-backend--django--rest-api)
+9. [Backend — FastAPI & REST API](#9-backend--fastapi--rest-api)
 9b. [Background Tasks — Celery & Redis](#9b-background-tasks--celery--redis)
 10. [File-by-File Guide](#10-file-by-file-guide)
 11. [Database Design](#11-database-design)
@@ -29,7 +33,7 @@
 
 ### Q: Walk me through what this project does.
 
-This is a full-stack Advanced RAG application. Users upload PDF or TXT documents via a React UI. The Django backend runs a semantic indexing pipeline: it extracts text with pdfplumber, splits it into sentence-aware parent-child chunks using NLTK, embeds each child chunk with Google Gemini using the `RETRIEVAL_DOCUMENT` task type, and stores the 768-dimensional vectors in PostgreSQL with a pgvector HNSW index.
+This is a full-stack Advanced RAG application. Users upload PDF or TXT documents via a React UI. The FastAPI backend runs an indexing pipeline: it extracts text with pdfplumber, uses LangChain's recursive text splitter to build page-aware parent-child chunks, embeds each child chunk with Google Gemini using the `RETRIEVAL_DOCUMENT` task type, and stores the 768-dimensional vectors in PostgreSQL with a pgvector HNSW index.
 
 At query time, an 8-stage pipeline runs: query rewriting, multi-query generation, HyDE embedding, BM25 keyword search, pgvector ANN vector search, Reciprocal Rank Fusion, LLM reranking, and finally grounded generation. The answer is returned with inline `[1][2]` citation markers and expandable source cards showing document name, page number, and excerpt.
 
@@ -39,7 +43,7 @@ At query time, an 8-stage pipeline runs: query rewriting, multi-query generation
 
 1. User types in `ChatInterface.jsx`, hits Send.
 2. `POST /api/chat/` with `{ question, top_k, evaluate, use_query_transform }`.
-3. `ChatView` validates via `ChatRequestSerializer`.
+3. FastAPI validates the body with the Pydantic `ChatRequest` schema.
 4. `hybrid_retrieve()` runs the full retrieval pipeline (stages 1–5).
 5. `rerank_chunks()` runs LLM-as-judge scoring (stage 6).
 6. `chat_with_context()` generates a grounded answer with citations (stage 7).
@@ -53,7 +57,7 @@ At query time, an 8-stage pipeline runs: query rewriting, multi-query generation
 
 **Upload request (returns in ~1 second):**
 1. `DocumentUpload.jsx` sends `POST /api/documents/upload/` as `multipart/form-data`.
-2. `DocumentUploadView` validates: PDF or TXT only, max 100 MB.
+2. The FastAPI upload route validates PDF or TXT and enforces a 100 MB limit.
 3. Creates `Document` row with `status='pending'`.
 4. Calls `ingest_document.delay(doc.id, file_bytes_hex, file_name)` — pushes job to Redis.
 5. Returns `202 Accepted` immediately with `{ id, status: 'pending' }`.
@@ -62,13 +66,13 @@ At query time, an 8-stage pipeline runs: query rewriting, multi-query generation
 6. Worker picks up the job from Redis.
 7. Sets `status='processing'`.
 8. `process_uploaded_file()` extracts text page-by-page (pdfplumber for PDF).
-9. NLTK `sent_tokenize` splits text into sentences.
-10. Sentences are grouped into child chunks (5 sentences) with parent windows (child ± 3 sentences).
+9. LangChain `RecursiveCharacterTextSplitter` splits page Documents at paragraph, line, and sentence boundaries, with whitespace as a fallback.
+10. It creates overlapping child windows (700 characters, 350 overlap) and wider parent windows (1,400 characters, 800 overlap), retaining page metadata.
 11. Sets `chunks_total = len(chunks)`.
 12. For each chunk: `get_document_embedding(child_text)` calls Gemini with `task_type='RETRIEVAL_DOCUMENT'`.
-13. Every 50 chunks: `bulk_create()` + update `chunks_done`.
+13. Every 50 chunks: SQLAlchemy `Session.add_all()` + update `chunks_done`.
 14. Every 80 chunks: `time.sleep(60)` to stay within Gemini free-tier rate limit.
-15. Final `bulk_create()` + `status='done'`.
+15. Final batch commit + `status='done'`.
 16. On failure: `status='failed'`, `error_message` saved.
 
 **Frontend polling:**
@@ -84,7 +88,7 @@ At query time, an 8-stage pipeline runs: query rewriting, multi-query generation
 
 | Dimension | Basic RAG | This System |
 |---|---|---|
-| Chunking | Fixed 500-char windows | NLTK sentence-aware + parent-child hierarchy |
+| Chunking | Fixed 500-char windows | LangChain recursive boundary-aware splitting + parent-child hierarchy |
 | Query | Raw user input embedded as-is | Rewritten + multi-query + HyDE |
 | Retrieval | Single cosine scan (O(n)) | BM25 + pgvector HNSW × 4, fused with RRF |
 | Post-retrieval | None | LLM reranking |
@@ -106,23 +110,23 @@ Hallucination is when an LLM generates confident but factually incorrect text. T
 
 ## 3. CHUNKING STRATEGY
 
-### Q: Why sentence-aware chunking instead of fixed character splits?
+### Q: Why use LangChain's recursive text splitter?
 
-Fixed-size character splits cut sentences mid-thought. The resulting embedding has to encode an incomplete idea, which produces a less precise vector. NLTK sentence tokenisation guarantees each chunk boundary falls at a sentence end, so every chunk represents a complete thought.
+It tries paragraph, line, and sentence boundaries before falling back to whitespace. That keeps most chunks readable while still enforcing a target size and overlap, and LangChain Documents preserve page metadata for citations.
 
 ---
 
 ### Q: What is parent-child chunking and why does it matter?
 
-Child chunks (5 sentences, ~75–100 words) are small and precise — their tight scope makes cosine distances meaningful. But sending only 5 sentences to the LLM may omit the sentences immediately before or after that give the answer full context.
+Child chunks (up to 700 characters) are small and precise — their tight scope makes cosine distances meaningful. But sending only a child to the LLM may omit nearby information that gives the answer full context.
 
-Parent chunks (child + 3 sentences on each side) are wider. At generation time, the LLM receives the parent — enough context to write a coherent, complete answer. This is sometimes called the "small-to-big" retrieval pattern.
+Parent chunks (up to 1,400 characters) are wider. At generation time, the LLM receives the parent — enough context to write a coherent, complete answer. This is sometimes called the "small-to-big" retrieval pattern.
 
 ---
 
 ### Q: What is the sliding window overlap doing?
 
-The step advances by `CHILD_SENTENCES // 2 = 2` sentences, giving 50% overlap between consecutive child windows. This ensures any sentence appearing near a window boundary also appears fully in the next window — so no idea is lost in the split.
+Child chunks overlap by 350 characters. Overlap keeps information near chunk boundaries available to retrieval from either neighboring chunk.
 
 ---
 
@@ -247,17 +251,17 @@ All three use Gemini-as-judge (LLM scoring). This is reference-free evaluation �
 
 ---
 
-## 9. BACKEND — DJANGO & REST API
+## 9. BACKEND — FASTAPI & REST API
 
-### Q: Why Django over FastAPI for this project?
+### Q: Why FastAPI for this project?
 
-Django provides an ORM, migrations, admin, serializers, and authentication out of the box. Since we use PostgreSQL with a complex schema and need migration management, Django's tooling saves significant time. FastAPI would require assembling those pieces manually. The trade-off is Django's slightly higher overhead, which is irrelevant at this scale.
+FastAPI provides typed request validation, OpenAPI documentation, and an ASGI server. SQLAlchemy handles persistence while Celery keeps long-running ingestion outside request handlers. This separates HTTP handling, database access, and background processing without changing the existing PostgreSQL schema.
 
 ---
 
-### Q: What is `bulk_create` and why is it used?
+### Q: How are chunk batches persisted?
 
-`DocumentChunk.objects.bulk_create(chunk_objects)` issues one INSERT statement for all rows instead of N individual `.save()` calls. For a 100-page PDF producing 300 chunks, this is the difference between 300 round-trips and 1.
+The SQLAlchemy ingestion task batches rows with `Session.add_all()` and commits every 50 chunks. This limits database round-trips while making `chunks_done` progress visible.
 
 ---
 
@@ -271,9 +275,9 @@ In the Celery task, if the Gemini API fails mid-embedding, the task sets `status
 
 ### Q: Why did you add Celery and Redis to this project?
 
-Without Celery, the Django upload endpoint did all the embedding work inside the HTTP request. A 344-page PDF produces ~2,050 chunks. Embedding them takes ~30–40 minutes (including rate-limit pauses). The browser connection times out after ~60 seconds, showing the user an error even though the backend might still be running.
+Without Celery, the FastAPI upload endpoint would do all embedding work inside the HTTP request. A large PDF can produce thousands of chunks and take longer than a browser request timeout.
 
-Celery moves the embedding loop to a background worker process. The HTTP endpoint returns `202 Accepted` in ~1 second. Redis is the message broker — Django writes the job to Redis, Celery reads it from Redis and executes it.
+Celery moves the embedding loop to a background worker process. The HTTP endpoint returns `202 Accepted` quickly. Redis is the message broker — FastAPI enqueues the task, and Celery reads and executes it.
 
 ```
 Before:  Browser waits 30–40 min → times out → shows error ❌
@@ -284,7 +288,7 @@ After:   Browser gets 202 in 1s → polls progress → sees live bar ✅
 
 ### Q: What is the role of Redis in this system?
 
-Redis acts as the **message broker** between Django and the Celery worker. When `ingest_document.delay(...)` is called:
+Redis acts as the **message broker** between FastAPI and the Celery worker. When `ingest_document.delay(...)` is called:
 1. Celery serialises the task (document ID, file bytes as hex, filename) to JSON.
 2. Pushes it as a message into a Redis list (the queue).
 3. The Celery worker reads from that queue and executes the task.
@@ -344,42 +348,34 @@ The `Document` row stays in `status='processing'` indefinitely — a "stuck" sta
 #### `backend/` — Entry points
 | File | Purpose |
 |---|---|
-| `manage.py` | Django CLI — `migrate`, `runserver`, `shell` |
-| `Dockerfile` | Container: installs deps, runs gunicorn |
+| `main.py` | FastAPI application and ASGI entry point |
+| `Dockerfile` | Container: installs deps and runs Uvicorn |
 | `requirements.txt` | Pinned Python packages (reproducible installs) |
 | `.env` | Runtime secrets — never committed to git |
 
-#### `backend/rag_assistant/` — Django project config
+#### `backend/rag_assistant/` — Celery configuration
 | File | Purpose |
 |---|---|
-| `settings.py` | DB credentials, installed apps, CORS origins, Celery broker URL — reads everything from `.env` |
-| `urls.py` | Root URL router — mounts `/api/` prefix to `api/urls.py` |
-| `wsgi.py` | WSGI entry point used by gunicorn |
-| `celery.py` | Creates the `Celery` app object, sets `DJANGO_SETTINGS_MODULE` |
-| `__init__.py` | Imports the Celery app so Django loads it at startup |
+| `celery.py` | Creates the Celery app using environment-based settings |
+| `__init__.py` | Exposes the Celery app for worker startup |
 
 #### `backend/api/` — Application code
 | File | Purpose |
 |---|---|
-| `models.py` | `Document` (metadata + `status`/`chunks_total`/`chunks_done`/`error_message`) and `DocumentChunk` (child + parent text + vector(768)) |
-| `views.py` | `ChatView`, `DocumentUploadView` (returns 202), `DocumentStatusView`, `DocumentListView`, `DocumentDeleteView` |
-| `serializers.py` | `ChatRequestSerializer` validates question/top_k/evaluate; `DocumentSerializer` serialises Document with computed `chunk_count` |
-| `urls.py` | `/chat/`, `/documents/`, `/documents/upload/`, `/documents/<id>/`, `/documents/<id>/status/` |
+| `models.py` | SQLAlchemy `Document` and `DocumentChunk` mappings to existing tables |
+| `schemas.py` | Pydantic chat, document, and status schemas |
+| `routes.py` | `/chat/`, `/documents/`, `/documents/upload/`, `/documents/{id}/`, `/documents/{id}/status/` |
+| `database.py` | PostgreSQL engine, session dependency, and schema initialization |
+| `config.py` | Shared database, Gemini, CORS, and Celery settings |
 | `tasks.py` | `ingest_document` Celery task — all chunking + embedding in background, updates progress every 50 chunks |
-| `admin.py` | Registers models in Django admin at `/admin/` |
-| `apps.py` | App config required by Django's app registry |
 
-#### `backend/api/migrations/`
-| File | What it adds |
-|---|---|
-| `0001_initial.py` | Both tables with original fields |
-| `0002_advanced_rag.py` | pgvector extension, HNSW index, `parent_text`, `page_number` |
-| `0003_document_status.py` | `status`, `chunks_total`, `chunks_done`, `error_message` on `Document` |
+The old Django migration files are retained as schema history but are not run
+by FastAPI. The SQLAlchemy mappings preserve the existing table names and data.
 
 #### `backend/api/services/` — RAG pipeline (one stage per file)
 | File | Stage | What it does |
 |---|---|---|
-| `document_processor.py` | Ingestion | pdfplumber + NLTK sentence tokenisation + parent-child chunks with 50% overlap |
+| `document_processor.py` | Ingestion | pdfplumber + LangChain recursive splitting + page-aware parent-child chunks |
 | `embeddings.py` | Embedding | Gemini `gemini-embedding-001` with `RETRIEVAL_DOCUMENT` or `RETRIEVAL_QUERY` task type |
 | `query_processor.py` | Query transform | Rewritten query + 2 multi-query variants + 1 HyDE hypothetical passage |
 | `retrieval.py` | Retrieval | BM25 + pgvector ANN × 4 + RRF fusion → top candidates |
@@ -541,8 +537,8 @@ Run evaluation asynchronously, not in the response path. Log `(question, answer,
 ### Q: How would you handle documents in languages other than English?
 
 1. Switch to a multilingual embedding model (e.g., `multilingual-e5-large`).
-2. Use NLTK's `sent_tokenize` with a language parameter, or switch to spaCy with language-specific models.
-3. Store a `language` field on `Document` and use it to select the appropriate tokeniser.
+2. Configure recursive-splitter separators for the language's sentence punctuation and script.
+3. Store a `language` field on `Document` and use it to select the appropriate separator set.
 
 ---
 

@@ -23,14 +23,14 @@ OUTPUT DIMENSIONALITY:
 """
 
 import google.generativeai as genai
-from django.conf import settings
+from api.config import settings
 
 EMBEDDING_MODEL = "models/gemini-embedding-001"
-EMBEDDING_DIM = 768  # must match VectorField(dimensions=...) in models.py
+EMBEDDING_DIM = 768  # must match the pgvector column in models.py
 
 
 def _embed(text: str, task_type: str) -> list:
-    genai.configure(api_key=settings.GEMINI_API_KEY)
+    genai.configure(api_key=settings.gemini_api_key)
     result = genai.embed_content(
         model=EMBEDDING_MODEL,
         content=text,

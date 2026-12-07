@@ -15,12 +15,10 @@ AI asst/
 ├── backend/
 │   ├── api/
 │   │   ├── models.py
-│   │   ├── views.py
-│   │   ├── serializers.py
-│   │   ├── urls.py
-│   │   ├── migrations/
-│   │   │   ├── 0001_initial.py           # Base tables
-│   │   │   └── 0002_advanced_rag.py      # pgvector ext + HNSW index
+│   │   ├── routes.py
+│   │   ├── schemas.py
+│   │   ├── database.py
+│   │   ├── config.py
 │   │   └── services/
 │   │       ├── document_processor.py     # Semantic parent-child chunking
 │   │       ├── embeddings.py             # Task-typed Gemini embeddings
@@ -29,8 +27,9 @@ AI asst/
 │   │       ├── reranking.py              # LLM-as-judge reranking
 │   │       ├── llm.py                    # Grounded generation + citations
 │   │       └── evaluation.py             # Faithfulness / relevancy metrics
+│   ├── main.py                           # FastAPI ASGI application
 │   └── rag_assistant/
-│       └── settings.py
+│       └── celery.py                     # Redis-backed Celery application
 └── frontend/
     └── src/components/
         ├── ChatInterface.jsx
@@ -50,7 +49,7 @@ User picks a file
   POST /api/documents/upload/  (multipart/form-data)
        │
        ▼
-[Django: DocumentUploadView]
+[FastAPI: POST /api/documents/upload/]
   - Validates: PDF or TXT only, max 100 MB
        │
        ▼
@@ -58,19 +57,20 @@ User picks a file
   If PDF → pdfplumber extracts text page-by-page, preserving page numbers
   If TXT → decode UTF-8
 
-  NLTK sentence tokenisation splits text into sentences.
-  Sentences are grouped into:
+  LangChain RecursiveCharacterTextSplitter prefers paragraph, line, and
+  sentence boundaries, with a whitespace fallback for long text.
+  Each page is split into:
 
-    Child chunk  (CHILD_SENTENCES = 5 sentences)
+    Child chunk  (700 characters, 350-character overlap)
       → small, precise retrieval unit
       → gets embedded and stored in the vector index
       
-    Parent chunk (child + PARENT_PADDING = 3 sentences on each side)
+    Parent chunk  (up to 1,400 characters, 800-character overlap)
       → wider context window
       → sent to LLM during generation for richer answers
       
-  Step advances by CHILD_SENTENCES // 2 = 50% overlap so every
-  sentence appears in at least two child chunks.
+  LangChain page Documents carry page metadata through splitting. Each child
+  is matched to the wider parent window containing it, preserving citations.
        │
        ▼
 [embeddings.py — get_document_embedding()]
@@ -85,19 +85,12 @@ User picks a file
        │
        ▼
 [PostgreSQL: api_documentchunk]
-  DocumentChunk.objects.bulk_create([
-    DocumentChunk(
-      document=doc,
-      text=child_text,         # retrieval unit
-      parent_text=parent_text, # generation context
-      embedding=vector_768d,   # VectorField — stored as pgvector type
-      chunk_index=i,
-      page_number=page,
-    )
-  ])
+  SQLAlchemy inserts DocumentChunk rows with:
+    text=child_text, parent_text=parent_text, embedding=vector_768d,
+    chunk_index=i, page_number=page
 
-  The HNSW index (created in migration 0002) automatically indexes
-  each new embedding for O(log n) ANN queries.
+  SQLAlchemy creates the HNSW index from model metadata during fresh database
+  initialization, and it automatically indexes new embeddings.
 ```
 
 ---
@@ -225,7 +218,7 @@ STAGE 8 — Optional Evaluation
 ════════════════════════════════════════
        │
        ▼
-[Django: ChatView returns]
+[FastAPI: POST /api/chat/ returns]
 {
   "answer": "Nicholas II was of the Romanov dynasty [1]...",
   "citations": [
@@ -249,17 +242,21 @@ STAGE 8 — Optional Evaluation
 ### `api_document`
 | Column | Type | Description |
 |---|---|---|
-| id | BigInt (PK) | Auto-generated |
+| id | Integer (PK) | Auto-generated |
 | name | CharField(255) | Original filename |
 | file_type | CharField(50) | `pdf` or `txt` |
 | created_at | DateTimeField | Auto-set on upload |
+| status | Varchar(20) | `pending`, `processing`, `done`, or `failed` |
+| chunks_total | Integer | Number of chunks for this document |
+| chunks_done | Integer | Number of embedded chunks |
+| error_message | Text | Ingestion error, if any |
 
 ### `api_documentchunk`
 | Column | Type | Description |
 |---|---|---|
-| id | BigInt (PK) | Auto-generated |
-| document_id | BigInt (FK) | → api_document, CASCADE delete |
-| text | TextField | Child chunk — retrieval unit (~5 sentences) |
+| id | Integer (PK) | Auto-generated |
+| document_id | Integer (FK) | → api_document, CASCADE delete |
+| text | TextField | Child chunk — retrieval unit (up to 700 characters) |
 | parent_text | TextField | Wider context window — sent to LLM |
 | embedding | vector(768) | pgvector column; HNSW-indexed |
 | chunk_index | IntegerField | 0-based position in document |
@@ -280,7 +277,7 @@ STAGE 8 — Optional Evaluation
 Gemini's embedding model is trained with separate task types. Using `RETRIEVAL_DOCUMENT` when indexing and `RETRIEVAL_QUERY` when querying shifts the vector space to be optimally aligned for retrieval — measurably improving recall versus using a single generic task type.
 
 ### Why parent-child chunks?
-Small child chunks (5 sentences) produce precise, focused embeddings — good for retrieval. But sending only 5 sentences to the LLM may truncate the full context of an answer. The parent chunk (child + 3 sentences each side) gives the LLM enough surrounding text to answer coherently without resorting to hallucination.
+Small child chunks (up to 700 characters) produce precise, focused embeddings — good for retrieval. But sending only a child to the LLM may omit surrounding context. A wider parent chunk (up to 1,400 characters) gives the LLM more context to answer coherently.
 
 ### Why BM25 + vector hybrid?
 - BM25 wins on: exact names, product codes, unusual terms, numbers.
@@ -301,7 +298,8 @@ Vector similarity measures how close two embedding vectors are — it is a seman
 |---|---|---|---|
 | `POST` | `/api/chat/` | `{question, top_k, evaluate, use_query_transform}` | `{answer, citations, sources_used, evaluation?}` |
 | `GET` | `/api/documents/` | — | `[{id, name, file_type, created_at, chunk_count}]` |
-| `POST` | `/api/documents/upload/` | `file` (multipart) | `{id, name, file_type, created_at, chunk_count}` |
+| `POST` | `/api/documents/upload/` | `file` (multipart) | `202` + document status/progress |
+| `GET` | `/api/documents/{id}/status/` | — | Ingestion status and progress |
 | `DELETE` | `/api/documents/<id>/` | — | `204 No Content` |
 
 ---
@@ -326,7 +324,7 @@ docker-compose.yml
        │     - Volume: postgres_data (persistent)
        │
        ├── backend (port 8000)
-       │     - Django + Gunicorn
+       │     - FastAPI + Uvicorn
        │     - Waits for postgres health-check
        │     - Volume: ./backend/uploads
        │
@@ -338,24 +336,25 @@ docker-compose.yml
 
 ---
 
-## Project Structure
+## Historical Reference: Original Django/SQLite Prototype
+
+The walkthrough below describes an earlier implementation and is retained for
+historical context. The current backend is FastAPI + SQLAlchemy + PostgreSQL;
+use the architecture and API sections above for the active implementation.
 
 ```
 AI asst/
-├── docker-compose.yml          # Runs everything together
-├── backend/                    # Python/Django server (the brain)
+├── docker-compose.yml          # Runs PostgreSQL, Redis, FastAPI, Celery, React
+├── backend/                    # Python/FastAPI server
+│   ├── main.py                 # ASGI application
 │   ├── api/
-│   │   ├── models.py           # Database table definitions
-│   │   ├── views.py            # API endpoint handlers
-│   │   ├── serializers.py      # Data formatting
-│   │   ├── urls.py             # URL routes
-│   │   └── services/
-│   │       ├── document_processor.py   # Reads PDF/TXT files
-│   │       ├── embeddings.py           # Converts text to numbers (vectors)
-│   │       ├── retrieval.py            # Finds relevant text chunks
-│   │       └── llm.py                  # Talks to Gemini AI
+│   │   ├── models.py           # SQLAlchemy table mappings
+│   │   ├── routes.py           # FastAPI endpoints
+│   │   ├── schemas.py          # Pydantic validation/serialization
+│   │   ├── database.py         # SQLAlchemy engine and sessions
+│   │   └── services/           # RAG pipeline
 │   └── rag_assistant/
-│       └── settings.py         # Django configuration
+│       └── celery.py           # Background worker configuration
 └── frontend/                   # React user interface
     └── src/
         └── components/

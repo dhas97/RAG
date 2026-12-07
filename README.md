@@ -8,7 +8,7 @@ A production-grade **Retrieval-Augmented Generation (RAG)** application. Upload 
 
 ```
 ┌──────────────────┐   HTTP   ┌──────────────────────────────────────────────┐
-│   React (Vite)   │◄────────►│              Django REST API                  │
+│   React (Vite)   │◄────────►│                 FastAPI                       │
 │  - Chat UI       │          │  POST /api/chat/          → answer+citations  │
 │  - Doc upload    │          │  GET  /api/documents/     → list docs         │
 │  - Progress bar  │          │  POST /api/documents/upload/ → 202 + id      │
@@ -56,7 +56,7 @@ Browser → POST /api/documents/upload/
               ↓
           Job pushed to Redis ──► Celery worker picks it up
                                         ↓
-                               chunks PDF with NLTK
+                               splits PDF with LangChain
                                for each chunk → Gemini embed → save
                                updates chunks_done every 50 chunks
                                pauses 60s every 80 chunks (rate limit)
@@ -103,7 +103,7 @@ Browser → POST /api/chat/ { question, top_k, evaluate }
 
 | Feature | What it does |
 |---|---|
-| **Semantic chunking** | NLTK sentence-aware splits — no mid-sentence cuts |
+| **Semantic chunking** | LangChain recursive splitting prefers paragraph and sentence boundaries |
 | **Parent-child hierarchy** | Small child chunk retrieved, wide parent chunk sent to LLM |
 | **Task-type embeddings** | `RETRIEVAL_DOCUMENT` at index time, `RETRIEVAL_QUERY` at query time |
 | **Query rewriting** | Gemini rewrites ambiguous queries before retrieval |
@@ -125,12 +125,12 @@ Browser → POST /api/chat/ { question, top_k, evaluate }
 | Layer | Technology |
 |---|---|
 | Frontend | React 18 + Vite |
-| Backend | Django 4.2 + Django REST Framework |
+| Backend | FastAPI + SQLAlchemy |
 | LLM | Google Gemini 2.5 Flash |
 | Embeddings | Google Gemini `gemini-embedding-001` (768-dim, task-typed) |
 | Vector store | PostgreSQL 16 + pgvector (HNSW index) |
 | Keyword search | rank-bm25 |
-| Chunking | NLTK sentence tokenisation + parent-child windows |
+| Chunking | LangChain `RecursiveCharacterTextSplitter` + parent-child windows |
 | PDF parsing | pdfplumber |
 | Task queue | Celery 5.3 |
 | Message broker | Redis 7 |
@@ -157,22 +157,19 @@ Every file in the project — what it is, why it exists.
 
 | File | What it is | Why it exists |
 |---|---|---|
-| `manage.py` | Django CLI | Runs migrations, dev server, shell |
-| `Dockerfile` | Container build script | Installs deps, starts gunicorn in Docker |
+| `main.py` | FastAPI entry point | Creates the ASGI app and initializes the database |
+| `Dockerfile` | Container build script | Installs dependencies and starts Uvicorn |
 | `requirements.txt` | Pinned Python dependencies | Reproducible installs |
 | `.env` / `.env.example` | Runtime secrets | Keeps API keys out of source code |
 
 ---
 
-### `backend/rag_assistant/` — Django project config
+### `backend/rag_assistant/` — Background worker config
 
 | File | What it is | Why it exists |
 |---|---|---|
-| `settings.py` | All Django config: DB, apps, CORS, Celery broker URL | Central config, reads secrets from `.env` |
-| `urls.py` | Root URL router — mounts `/api/` prefix | Every URL must be registered here first |
-| `wsgi.py` | WSGI entry point | Used by gunicorn in production |
-| `celery.py` | Creates the Celery application object | Required for Celery to discover Django tasks |
-| `__init__.py` | Imports Celery app at Django startup | Ensures Celery is initialised before any task is called |
+| `celery.py` | Creates the Celery application object | Configures Redis and discovers ingestion tasks |
+| `__init__.py` | Exposes the Celery app | Lets the worker load the configured app |
 
 ---
 
@@ -180,23 +177,22 @@ Every file in the project — what it is, why it exists.
 
 | File | What it is | Why it exists |
 |---|---|---|
-| `models.py` | Defines `Document` and `DocumentChunk` tables | ORM schema — Django generates SQL from these classes |
-| `views.py` | HTTP handlers: ChatView, DocumentUploadView, DocumentStatusView, DocumentListView, DocumentDeleteView | Maps HTTP verbs to business logic |
-| `serializers.py` | Input validation + JSON output formatting | Keeps validation out of views; DRF convention |
-| `urls.py` | `/api/*` URL patterns | Connects URL paths to view classes |
+| `models.py` | Defines `Document` and `DocumentChunk` tables | SQLAlchemy models mapped to the existing PostgreSQL schema |
+| `schemas.py` | Request validation and JSON formatting | Pydantic request/response models |
+| `routes.py` | Chat and document HTTP endpoints | Connects FastAPI requests to the database and RAG services |
+| `database.py` | SQLAlchemy engine and session dependency | Manages PostgreSQL sessions and schema initialization |
+| `config.py` | Shared environment configuration | Loads database, Gemini, CORS, and Celery settings |
 | `tasks.py` | Celery task `ingest_document` | Runs the slow embedding loop outside the HTTP request |
-| `admin.py` | Registers models in Django admin | Lets you browse DB records at `/admin/` |
-| `apps.py` | App config class | Required by Django's app registry |
 
 ---
 
-### `backend/api/migrations/` — Schema version history
+### `backend/api/migrations/` — Legacy schema history
 
-| File | What it changes |
-|---|---|
-| `0001_initial.py` | Creates `Document` and `DocumentChunk` tables |
-| `0002_advanced_rag.py` | Adds pgvector extension, HNSW index, `parent_text`, `page_number` |
-| `0003_document_status.py` | Adds `status`, `chunks_total`, `chunks_done`, `error_message` to `Document` |
+These Django migrations document the schema used by existing installations;
+FastAPI does not execute them. On startup, SQLAlchemy creates the pgvector
+extension and missing tables for fresh installs. `create_all()` does not alter
+existing tables, so an existing database must already have the schema from the
+legacy migrations through `0003`; existing tables and data are preserved.
 
 ---
 
@@ -206,13 +202,13 @@ Each service has a single responsibility. They never call each other in a circle
 
 | File | What it does | Who calls it |
 |---|---|---|
-| `document_processor.py` | Extracts text from PDF/TXT page-by-page (pdfplumber), tokenises sentences (NLTK), builds parent-child chunk pairs with 50% sliding window overlap | `tasks.py` |
+| `document_processor.py` | Extracts PDF/TXT text page-by-page (pdfplumber), uses LangChain recursive splitting for overlapping child chunks and wider parent context | `tasks.py` |
 | `embeddings.py` | Calls Gemini `gemini-embedding-001` with the correct task type and returns a 768-dim float list | `tasks.py`, `retrieval.py` |
 | `query_processor.py` | Produces 4 query variants from the raw user question: rewritten query, 2 multi-query alternatives, 1 HyDE hypothetical passage | `retrieval.py` |
-| `retrieval.py` | Runs BM25 + pgvector ANN cosine search for each query variant, fuses all ranked lists with RRF, returns top candidates | `views.py` |
-| `reranking.py` | Sends all candidates to Gemini in one call, asks it to score each 1–10 for relevance, returns top-k | `views.py` |
-| `llm.py` | Numbers passages, builds grounded-generation prompt, calls Gemini 2.5 Flash, extracts inline citation markers | `views.py` |
-| `evaluation.py` | Measures faithfulness / answer relevancy / context relevancy using Gemini-as-judge (opt-in, adds ~3 API calls) | `views.py` |
+| `retrieval.py` | Runs BM25 + pgvector ANN cosine search for each query variant, fuses all ranked lists with RRF, returns top candidates | `routes.py` |
+| `reranking.py` | Sends all candidates to Gemini in one call, asks it to score each 1–10 for relevance, returns top-k | `routes.py` |
+| `llm.py` | Numbers passages, builds grounded-generation prompt, calls Gemini 2.5 Flash, extracts inline citation markers | `routes.py` |
+| `evaluation.py` | Measures faithfulness / answer relevancy / context relevancy using Gemini-as-judge (opt-in, adds ~3 API calls) | `routes.py` |
 
 ---
 
@@ -295,13 +291,12 @@ sudo apt install -y redis-server
 cd backend
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env        # add GEMINI_API_KEY
-python manage.py migrate
-python manage.py runserver  # → http://localhost:8000
+cp .env.example .env        # configure Gemini and PostgreSQL
+uvicorn main:app --reload   # → http://localhost:8000
 
 # 4. Celery worker (Terminal 2)
 cd backend && source .venv/bin/activate
-celery -A rag_assistant worker --loglevel=info
+celery -A rag_assistant.celery:app worker --loglevel=info
 
 # 5. Frontend (Terminal 3)
 cd frontend && npm install && npm run dev  # → http://localhost:5173
@@ -322,10 +317,9 @@ docker compose up --build
 
 | Variable | Required | Description |
 |---|---|---|
-| `SECRET_KEY` | Yes | Django secret key |
-| `DEBUG` | Yes | `True` for dev, `False` in production |
-| `ALLOWED_HOSTS` | Yes | Comma-separated hostnames |
-| `CORS_ALLOWED_ORIGINS` | Yes | Comma-separated frontend origins |
+| `DEBUG` | No | `True` for dev, `False` in production |
+| `ALLOWED_HOSTS` | No | Comma-separated accepted hostnames |
+| `CORS_ALLOWED_ORIGINS` | No | Comma-separated frontend origins |
 | `GEMINI_API_KEY` | Yes | Google AI Studio API key |
 | `POSTGRES_DB` | Yes | Database name (default: `ragdb`) |
 | `POSTGRES_USER` | Yes | Database user (default: `raguser`) |
@@ -333,5 +327,7 @@ docker compose up --build
 | `POSTGRES_HOST` | Yes | `localhost` (native) or `postgres` (Docker) |
 | `POSTGRES_PORT` | No | Default: `5432` |
 | `POSTGRES_SSLMODE` | No | `prefer` (local) or `require` (cloud DB) |
+| `DATABASE_URL` | No | Optional full SQLAlchemy connection URL; overrides the `POSTGRES_*` settings |
 | `CELERY_BROKER_URL` | No | Default: `redis://localhost:6379/0` |
+| `CELERY_RESULT_BACKEND` | No | Defaults to `CELERY_BROKER_URL` |
 # RAG

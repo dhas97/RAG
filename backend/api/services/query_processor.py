@@ -22,14 +22,14 @@ WHY TRANSFORM THE QUERY BEFORE RETRIEVAL?
      raw question.
 """
 
-import google.generativeai as genai
-from django.conf import settings
+import google.generativeai as genai # type: ignore
+from api.config import settings
 
 from .embeddings import get_query_embedding
 
 
 def _flash(temperature: float = 0.3):
-    genai.configure(api_key=settings.GEMINI_API_KEY)
+    genai.configure(api_key=settings.gemini_api_key)
     return genai.GenerativeModel(
         "gemini-2.5-flash",
         generation_config=genai.GenerationConfig(

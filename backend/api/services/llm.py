@@ -18,11 +18,11 @@ TEMPERATURE 0.2:
 """
 
 import google.generativeai as genai
-from django.conf import settings
+from api.config import settings
 
 
 def _client():
-    genai.configure(api_key=settings.GEMINI_API_KEY)
+    genai.configure(api_key=settings.gemini_api_key)
     return genai.GenerativeModel(
         model_name="gemini-2.5-flash",
         generation_config=genai.GenerationConfig(temperature=0.2, max_output_tokens=1024),

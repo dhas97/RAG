@@ -1,46 +1,41 @@
-"""
-document_processor.py — Semantic chunking with parent-child hierarchy.
-
-WHY SENTENCE-AWARE CHUNKING (not fixed character windows)?
-  Fixed-size splits break sentences mid-thought, which degrades embedding
-  quality — the model must encode an incomplete idea.  Splitting on sentence
-  boundaries keeps each chunk semantically coherent.
-
-PARENT-CHILD HIERARCHY:
-  Child chunk  — small (~CHILD_SENTENCES sentences, ~75-100 words).
-               Used as the *retrieval unit*: a tight scope makes vector
-               embeddings precise and BM25 scores meaningful.
-
-  Parent chunk — child + PARENT_PADDING extra sentences on each side.
-               Used as *generation context*: wider surrounding text gives the
-               LLM enough information to answer without truncated sentences.
-
-SLIDING WINDOW WITH 50% OVERLAP:
-  Child windows advance by CHILD_SENTENCES // 2 sentences so every sentence
-  appears in at least two chunks. This prevents ideas that straddle a window
-  boundary from being split across chunks.
-
-PAGE TRACKING:
-  PDFs are extracted page-by-page.  Each sentence carries a page number so
-  the response can include accurate citations ("Page 4 of your document").
-"""
+"""Extract PDF/TXT files and create LangChain parent-child chunks."""
 
 import io
-import nltk
+from collections import defaultdict
+from typing import Any
+
 import pdfplumber
+from langchain_core.documents import Document
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-nltk.download("punkt", quiet=True)
-nltk.download("punkt_tab", quiet=True)
 
-CHILD_SENTENCES = 5   # small window — retrieval precision
-PARENT_PADDING = 3    # extra sentences on each side for generation context
+CHILD_CHUNK_SIZE = 700
+CHILD_CHUNK_OVERLAP = 350
+PARENT_CHUNK_SIZE = 1400
+PARENT_CHUNK_OVERLAP = 800
+
+_SEPARATORS = ["\n\n", "\n", r"(?<=[.!?])\s+", " "]
+
+
+def _text_splitter(chunk_size: int, chunk_overlap: int) -> RecursiveCharacterTextSplitter:
+    return RecursiveCharacterTextSplitter(
+        chunk_size=chunk_size,
+        chunk_overlap=chunk_overlap,
+        separators=_SEPARATORS,
+        is_separator_regex=True,
+        add_start_index=True,
+    )
+
+
+_child_splitter = _text_splitter(CHILD_CHUNK_SIZE, CHILD_CHUNK_OVERLAP)
+_parent_splitter = _text_splitter(PARENT_CHUNK_SIZE, PARENT_CHUNK_OVERLAP)
 
 
 # ---------------------------------------------------------------------------
 # Text extraction
 # ---------------------------------------------------------------------------
 
-def extract_text_from_pdf(file_bytes: bytes) -> list:
+def extract_text_from_pdf(file_bytes: bytes) -> list[dict[str, Any]]:
     """Return a list of {text, page} dicts, one per non-empty PDF page."""
     pages = []
     with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
@@ -51,7 +46,7 @@ def extract_text_from_pdf(file_bytes: bytes) -> list:
     return pages
 
 
-def extract_text_from_txt(file_bytes: bytes) -> list:
+def extract_text_from_txt(file_bytes: bytes) -> list[dict[str, Any]]:
     """Wrap plain text as a single-page list."""
     text = file_bytes.decode("utf-8", errors="replace")
     return [{"text": text, "page": 1}]
@@ -61,49 +56,53 @@ def extract_text_from_txt(file_bytes: bytes) -> list:
 # Semantic parent-child chunking
 # ---------------------------------------------------------------------------
 
-def chunk_pages(pages: list) -> list:
+def chunk_pages(pages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
-    Build parent-child chunk pairs from a list of {text, page} dicts.
+    Split page Documents with LangChain, retaining page metadata and overlap.
 
     Returns a list of dicts:
-      child_text   — small retrieval unit (CHILD_SENTENCES sentences)
-      parent_text  — wider generation context (child + padding on both sides)
-      page_number  — page where the child starts
+      child_text   — small retrieval unit
+      parent_text  — wider generation context containing the child
+      page_number  — source page for the child
       chunk_index  — 0-based position in the document
     """
-    # Flatten all sentences across pages, preserving page numbers.
-    all_sentences = []
-    for page_data in pages:
-        for s in nltk.sent_tokenize(page_data["text"]):
-            s = s.strip()
-            if s:
-                all_sentences.append({"text": s, "page": page_data["page"]})
+    page_documents = [
+        Document(page_content=page_data["text"], metadata={"page": page_data["page"]})
+        for page_data in pages
+        if page_data["text"].strip()
+    ]
+    child_documents = _child_splitter.split_documents(page_documents)
+    parent_documents = _parent_splitter.split_documents(page_documents)
 
-    if not all_sentences:
-        return []
+    parents_by_page: dict[int, list[Document]] = defaultdict(list)
+    for parent in parent_documents:
+        parents_by_page[parent.metadata["page"]].append(parent)
 
     chunks = []
-    step = max(1, CHILD_SENTENCES // 2)  # 50% overlap
-    chunk_idx = 0
-
-    for i in range(0, len(all_sentences), step):
-        child_sents = all_sentences[i: i + CHILD_SENTENCES]
-        if not child_sents:
-            break
-
-        child_text = " ".join(s["text"] for s in child_sents)
-
-        parent_start = max(0, i - PARENT_PADDING)
-        parent_end = min(len(all_sentences), i + CHILD_SENTENCES + PARENT_PADDING)
-        parent_text = " ".join(s["text"] for s in all_sentences[parent_start:parent_end])
-
+    for chunk_idx, child in enumerate(child_documents):
+        page_number = child.metadata["page"]
+        child_start = child.metadata["start_index"]
+        child_end = child_start + len(child.page_content)
+        parent = next(
+            (
+                candidate
+                for candidate in parents_by_page[page_number]
+                if candidate.metadata["start_index"] <= child_start
+                and child_end
+                <= candidate.metadata["start_index"] + len(candidate.page_content)
+            ),
+            None,
+        )
+        if parent is None:
+            raise ValueError(
+                f"Could not find parent context for chunk {chunk_idx} on page {page_number}."
+            )
         chunks.append({
-            "child_text": child_text,
-            "parent_text": parent_text,
-            "page_number": child_sents[0]["page"],
+            "child_text": child.page_content,
+            "parent_text": parent.page_content,
+            "page_number": page_number,
             "chunk_index": chunk_idx,
         })
-        chunk_idx += 1
 
     return chunks
 
@@ -131,8 +130,4 @@ def process_uploaded_file(file_bytes: bytes, file_name: str) -> tuple:
         raise ValueError("No text could be extracted from the uploaded file.")
 
     return file_type, chunks
-
-
-import io
-import pdfplumber
 

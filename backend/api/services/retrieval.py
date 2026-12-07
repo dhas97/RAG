@@ -22,8 +22,9 @@ WHY RRF (Reciprocal Rank Fusion)?
   Formula: RRF(d) = Σ 1 / (k + rank_in_list(d)),  k=60 is standard.
 """
 
-from rank_bm25 import BM25Okapi
-from pgvector.django import CosineDistance
+from rank_bm25 import BM25Okapi # type: ignore
+from sqlalchemy import select
+from sqlalchemy.orm import Session, joinedload
 
 from .embeddings import get_query_embedding
 from .query_processor import build_retrieval_embeddings
@@ -40,13 +41,15 @@ def _tokenize(text: str) -> list:
     return text.lower().split()
 
 
-def bm25_search(question: str, top_k: int) -> list:
+def bm25_search(question: str, top_k: int, db: Session) -> list[DocumentChunk]:
     """
     BM25 keyword search over all stored child chunks.
     Loads the corpus from the DB on every call; fast enough for thousands
     of chunks and avoids stale in-memory state.
     """
-    chunks = list(DocumentChunk.objects.all().select_related("document"))
+    chunks = list(
+        db.scalars(select(DocumentChunk).options(joinedload(DocumentChunk.document)))
+    )
     if not chunks:
         return []
     bm25 = BM25Okapi([_tokenize(c.text) for c in chunks])
@@ -55,15 +58,17 @@ def bm25_search(question: str, top_k: int) -> list:
     return [chunk for _, chunk in ranked[:top_k]]
 
 
-def vector_search(query_embedding: list, top_k: int) -> list:
+def vector_search(query_embedding: list[float], top_k: int, db: Session) -> list[DocumentChunk]:
     """
     pgvector cosine ANN search — uses the HNSW index created in migration 0002.
     """
     return list(
-        DocumentChunk.objects
-        .annotate(distance=CosineDistance("embedding", query_embedding))
-        .order_by("distance")
-        .select_related("document")[:top_k]
+        db.scalars(
+            select(DocumentChunk)
+            .options(joinedload(DocumentChunk.document))
+            .order_by(DocumentChunk.embedding.cosine_distance(query_embedding))
+            .limit(top_k)
+        )
     )
 
 
@@ -92,7 +97,12 @@ def reciprocal_rank_fusion(ranked_lists: list, k: int = RRF_K) -> list:
 # Full hybrid pipeline
 # ---------------------------------------------------------------------------
 
-def hybrid_retrieve(question: str, top_k: int = 5, use_query_transform: bool = True) -> list:
+def hybrid_retrieve(
+    question: str,
+    db: Session,
+    top_k: int = 5,
+    use_query_transform: bool = True,
+) -> list[DocumentChunk]:
     """
     Full retrieval pipeline:
       1. BM25 keyword search on the original question.
@@ -103,14 +113,14 @@ def hybrid_retrieve(question: str, top_k: int = 5, use_query_transform: bool = T
     Returns up to top_k * 3 candidate chunks for the downstream reranker
     to winnow down to the final top_k.
     """
-    if not DocumentChunk.objects.exists():
+    if db.scalar(select(DocumentChunk.id).limit(1)) is None:
         return []
 
     fetch_k = min(top_k * 4, 25)
     ranked_lists = []
 
     # BM25 leg
-    bm25_results = bm25_search(question, fetch_k)
+    bm25_results = bm25_search(question, fetch_k, db)
     if bm25_results:
         ranked_lists.append(bm25_results)
 
@@ -122,7 +132,7 @@ def hybrid_retrieve(question: str, top_k: int = 5, use_query_transform: bool = T
 
     for emb in embeddings:
         try:
-            results = vector_search(emb, fetch_k)
+            results = vector_search(emb, fetch_k, db)
             if results:
                 ranked_lists.append(results)
         except Exception:

@@ -1,20 +1,21 @@
-Django==4.2.9
-djangorestframework==3.14.0
-django-cors-headers==4.3.1
+fastapi==0.115.8
+uvicorn==0.34.0
+python-multipart==0.0.20
+SQLAlchemy==2.0.38
+httpx==0.28.1
 google-generativeai==0.8.3
 pdfplumber==0.10.3
 python-dotenv==1.0.1
 numpy==1.26.4
 Pillow==10.2.0
-gunicorn==21.2.0
 # PostgreSQL driver (binary wheels — no libpq build dep needed in Docker)
 psycopg2-binary==2.9.9
-# Django ORM integration for pgvector VectorField and CosineDistance
+# SQLAlchemy integration for PostgreSQL pgvector columns and cosine distance
 pgvector==0.3.2
 # BM25 for the keyword leg of hybrid search
 rank-bm25==0.2.2
-# Sentence tokenisation for semantic chunking
-nltk==3.8.1
+# LangChain document models and recursive, boundary-aware text splitting
+langchain-text-splitters==0.3.8
 # Background task queue for async document ingestion
 celery==5.3.6
-redis==5.0.1
+redis==6.1.0

@@ -1,4 +1,4 @@
-# Five-service stack: PostgreSQL, Redis, Django, Celery, and React/Nginx.
+# Five-service stack: PostgreSQL, Redis, FastAPI, Celery, and React/Nginx.
 #
 # Compose creates a shared network: services connect using their service names.
 # Browser -> frontend -> backend -> PostgreSQL; Celery gets tasks from Redis.
@@ -61,7 +61,7 @@ services:
       # Mark unhealthy after ten consecutive failures.
       retries: 10
 
-  # Run the Django API using the backend image's default startup command.
+  # Run the FastAPI application using the backend image's default command.
   backend:
     # Build an image using backend/Dockerfile and the backend directory as context.
     build: ./backend
@@ -69,7 +69,7 @@ services:
     ports:
       # Host port 8000 -> container port 8000, on all host interfaces by default.
       - "8000:8000"
-    # Load application settings such as the Django secret and Gemini API key.
+    # Load application settings such as the Gemini API key.
     env_file: ./backend/.env
     # Override env_file values for communication within Docker's network.
     environment:
@@ -85,6 +85,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ragpassword}
       # Send Celery tasks to Redis service port 6379, logical database 0.
       CELERY_BROKER_URL: redis://redis:6379/0
+      # Store task results in the same Redis service, not container localhost.
+      CELERY_RESULT_BACKEND: redis://redis:6379/0
     # Share uploaded files between the host and the API container.
     volumes:
       # Bind-mount the host directory into /app/uploads; files survive container replacement.
@@ -104,7 +106,7 @@ services:
     build: ./backend
     # Replace the image's default command: run the rag_assistant Celery app,
     # log at INFO level, and use two worker processes.
-    command: celery -A rag_assistant worker --loglevel=info --concurrency=2
+    command: celery -A rag_assistant.celery:app worker --loglevel=info --concurrency=2
     # Load the same application secrets and settings as the backend.
     env_file: ./backend/.env
     # Use the same Docker database and task broker as the API.
@@ -121,6 +123,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ragpassword}
       # Consume tasks from the same Redis queue used by the API.
       CELERY_BROKER_URL: redis://redis:6379/0
+      # Store task results in the same Redis service, not container localhost.
+      CELERY_RESULT_BACKEND: redis://redis:6379/0
     # Let the worker read files uploaded through the API.
     volumes:
       # Mount the same host uploads directory at the same container path.

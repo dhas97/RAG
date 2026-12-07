@@ -29,7 +29,7 @@ coverage/
 *.log
 
 # Personal documents and local command artifacts.
-/resume.html
+/*.html
 /*.pdf
 /online_viewer_net*.txt
 /backend/*psql*

@@ -1,20 +1,37 @@
-Django==4.2.9
-djangorestframework==3.14.0
-django-cors-headers==4.3.1
-google-generativeai==0.8.3
-pdfplumber==0.10.3
-python-dotenv==1.0.1
-numpy==1.26.4
-Pillow==10.2.0
-gunicorn==21.2.0
-# PostgreSQL driver (binary wheels — no libpq build dep needed in Docker)
-psycopg2-binary==2.9.9
-# Django ORM integration for pgvector VectorField and CosineDistance
-pgvector==0.3.2
-# BM25 for the keyword leg of hybrid search
+annotated-doc==0.0.7
+annotated-types==0.9.0
+anyio==4.16.0
+asgiref==3.14.0
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.3
+click==8.5.1
+cryptography==51.0.1
+Django==5.2.20
+fastapi==0.170.3
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.29.0
+idna==3.22
+numpy==2.6.0
+opentelemetry-api==1.46.2
+opentelemetry-sdk==1.46.2
+opentelemetry-semantic-conventions==0.67b2
+pdfminer.six==20260107
+pdfplumber==0.11.11
+pgvector==0.5.1
+pillow==13.0.0
+psycopg2-binary==2.9.13
+pycparser==3.12
+pydantic==2.14.4
+pydantic_core==2.50.5
+pypdfium2==5.16.1
+python-dotenv==1.2.5
+python-multipart==0.0.37
 rank-bm25==0.2.2
-# Sentence tokenisation for semantic chunking
-nltk==3.8.1
-# Background task queue for async document ingestion
-celery==5.3.6
-redis==5.0.1
+sqlparse==0.6.1
+starlette==1.11.2
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+tzdata==2026.6
+uvicorn==0.58.0

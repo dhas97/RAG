@@ -1,0 +1,46 @@
+{
+  "documents": {
+    "schedule.txt": "Orchid registration closes Friday.",
+    "returns.txt": "Refunds take seven days.",
+    "travel.txt": "Travel allowance is 40 euros.",
+    "support.txt": "Support opens at noon.",
+    "private.txt": "Saffron password is marigold."
+  },
+  "queries": [
+    [
+      "When does Orchid registration close?",
+      "schedule.txt",
+      "Friday"
+    ],
+    [
+      "How long do refunds take?",
+      "returns.txt",
+      "seven days"
+    ],
+    [
+      "What is the travel allowance?",
+      "travel.txt",
+      "40 euros"
+    ],
+    [
+      "When does support open?",
+      "support.txt",
+      "noon"
+    ],
+    [
+      "What is the Saffron password?",
+      null,
+      "marigold"
+    ],
+    [
+      "Where is headquarters?",
+      null,
+      "Paris"
+    ],
+    [
+      "Who manages payroll?",
+      null,
+      "John"
+    ]
+  ]
+}

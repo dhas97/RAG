@@ -1,77 +1,115 @@
-/**
- * App.jsx — Root component of the React frontend.
- *
- * WHY THIS FILE EXISTS:
- *   Every React app needs a single top-level component that owns the
- *   application-level state and decides what to render. This component:
- *     1. Holds the active tab so only one panel is shown at a time.
- *     2. Holds a "refresh key" that lets the Documents panel know when a new
- *        file has been uploaded from within that same panel, triggering a
- *        re-fetch of the document list.
- *
- * UI STRUCTURE:
- *   ┌──────────────────────────────────┐
- *   │  Header (title + subtitle)       │
- *   ├──────────────────────────────────┤
- *   │  Tab bar: [Chat] [Documents]     │
- *   ├──────────────────────────────────┤
- *   │  <ChatInterface />               │
- *   │      or                          │
- *   │  <DocumentUpload />              │
- *   └──────────────────────────────────┘
- *
- * WHY A REFRESH KEY INSTEAD OF LIFTING STATE?
- *   DocumentUpload manages its own document list. When an upload succeeds,
- *   the parent (this file) increments docRefreshKey. DocumentUpload watches
- *   refreshKey via useEffect and re-fetches the list. This pattern avoids
- *   prop-drilling the full document array through App while still allowing
- *   the parent to trigger a refresh signal.
- */
-
-import { useState } from 'react'
-import ChatInterface from './components/ChatInterface'
-import DocumentUpload from './components/DocumentUpload'
+import { useState, useEffect, useCallback } from "react";
+import Chat from "./components/ChatInterface";
+import Library from "./components/DocumentUpload";
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('chat')
-
-  // Incrementing this number causes DocumentUpload to re-fetch the document
-  // list. We use a counter (not a boolean) so every increment is a new value
-  // and triggers the useEffect regardless of how quickly uploads happen.
-  const [docRefreshKey, setDocRefreshKey] = useState(0)
-
-  return (
-    <div className="app">
-      <header className="header">
-        <h1>AI Document Assistant</h1>
-        <p>Ask questions grounded in your uploaded documents</p>
-      </header>
-
-      <nav className="tabs">
-        <button
-          className={activeTab === 'chat' ? 'tab active' : 'tab'}
-          onClick={() => setActiveTab('chat')}
-        >
-          Chat
-        </button>
-        <button
-          className={activeTab === 'docs' ? 'tab active' : 'tab'}
-          onClick={() => setActiveTab('docs')}
-        >
-          Documents
-        </button>
-      </nav>
-
-      <main className="main">
-        {activeTab === 'chat' ? (
-          <ChatInterface />
-        ) : (
-          <DocumentUpload
-            onUploadSuccess={() => setDocRefreshKey((k) => k + 1)}
-            refreshKey={docRefreshKey}
-          />
-        )}
+  const [session, setSession] = useState(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const expire = useCallback(() => {
+    setSession(null);
+    setError("Session expired. Sign in again.");
+  }, []);
+  useEffect(() => {
+    if (!session) return;
+    const timer = setTimeout(
+      expire,
+      Math.max(0, Date.parse(session.expires) - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [session, expire]);
+  const api = useCallback(
+    async (path, options = {}) => {
+      const headers = new Headers(options.headers);
+      if (session) headers.set("Authorization", "Bearer " + session.token);
+      const res = await fetch("/api/" + path, {
+        ...options,
+        headers,
+        signal: AbortSignal.timeout(100000),
+      });
+      if (res.status === 401 && session) expire();
+      if (res.status === 204) return;
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok)
+        throw Error(
+          (data.error || "Request failed. Please retry.") +
+            (data.retry_after ? " Wait " + data.retry_after + "s." : ""),
+        );
+      return data;
+    },
+    [session, expire],
+  );
+  async function login(e) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      setSession(
+        await api("login/", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(
+            Object.fromEntries(new FormData(e.currentTarget)),
+          ),
+        }),
+      );
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (!session)
+    return (
+      <main className="login">
+        <form onSubmit={login}>
+          <strong>◩ &nbsp; Folio</strong>
+          <h1>Sign in</h1>
+          <p>Search and ask questions about your private documents.</p>
+          <label>
+            Username
+            <input required name="username" autoComplete="username" />
+          </label>
+          <label>
+            Password
+            <input
+              required
+              name="password"
+              type="password"
+              autoComplete="current-password"
+            />
+          </label>
+          {error && <p role="alert">{error}</p>}
+          <button disabled={busy}>
+            {busy ? "Signing in…" : "Open workspace →"}
+          </button>
+        </form>
       </main>
-    </div>
-  )
+    );
+  return (
+    <>
+      <header>
+        <strong>◩ &nbsp; Folio</strong>
+        <button
+          className="quiet"
+          onClick={async () => {
+            try {
+              await api("logout/", { method: "POST" });
+              setSession(null);
+              setError("");
+            } catch (e) {
+              setError("Sign out failed. Please retry.");
+            }
+          }}
+        >
+          Sign out
+        </button>
+      </header>
+      {error && <p role="alert">{error}</p>}
+      <main className="workspace">
+        <Library api={api} />
+        <Chat api={api} />
+      </main>
+    </>
+  );
 }

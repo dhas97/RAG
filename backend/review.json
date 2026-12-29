@@ -1,0 +1,43 @@
+[
+  {
+    "question": "When does registration close?",
+    "answer": "Friday [1]",
+    "evidence": [
+      "Registration closes Friday."
+    ],
+    "human": null
+  },
+  {
+    "question": "When does registration close?",
+    "answer": "Monday [1]",
+    "evidence": [
+      "Registration closes Friday."
+    ],
+    "human": null
+  },
+  {
+    "question": "Who is the approver?",
+    "answer": "I couldn't find supporting evidence in your documents.",
+    "evidence": [
+      "The deadline is Friday."
+    ],
+    "human": null
+  },
+  {
+    "question": "When does support open?",
+    "answer": "Noon [2]",
+    "evidence": [
+      "Support opens at noon.",
+      "Refunds take a week."
+    ],
+    "human": null
+  },
+  {
+    "question": "When does support open?",
+    "answer": "Support opens at noon.",
+    "evidence": [
+      "Support opens at noon."
+    ],
+    "human": null
+  }
+]

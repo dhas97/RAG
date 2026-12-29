@@ -1,337 +1,59 @@
-# AI Document Assistant — Advanced RAG
+# Folio
 
-A production-grade **Retrieval-Augmented Generation (RAG)** application. Upload PDF or TXT documents, ask questions in plain English, and get grounded answers with inline citations showing exactly which page and passage the answer came from.
+Folio is a private document search and chat application. FastAPI serves the API, a separate Python worker handles ingestion and evaluation, and React runs behind Nginx. PostgreSQL with pgvector stores the application state. Django supplies the ORM, migrations and password verification.
 
----
+**Release status** — Local two-process API and worker smoke tests passed with SQLite and extractive answers. Deployment requires the PostgreSQL rehearsal, provider validation and an authorized host. Read [Operations and migration](OPERATIONS.md) before using existing data. LEGACY_README.md, TECHNICAL_DOCS.md and INTERVIEW_PREP.md describe the old release.
 
-## Architecture
+## Free hosted demo
 
-```
-┌──────────────────┐   HTTP   ┌──────────────────────────────────────────────┐
-│   React (Vite)   │◄────────►│              Django REST API                  │
-│  - Chat UI       │          │  POST /api/chat/          → answer+citations  │
-│  - Doc upload    │          │  GET  /api/documents/     → list docs         │
-│  - Progress bar  │          │  POST /api/documents/upload/ → 202 + id      │
-│  - Citation cards│          │  GET  /api/documents/<id>/status/ → progress  │
-│  - Eval badges   │          │  DELETE /api/documents/<id>/ → delete        │
-└──────────────────┘          └─────────────────┬────────────────────────────┘
-                                                 │
-                    ┌────────────────────────────▼─────────────────────────────┐
-                    │                  Advanced RAG Pipeline                    │
-                    │                                                           │
-                    │  Query         BM25 ──────────────────┐                  │
-                    │  Transform ──► pgvector HNSW × 4 ─────┼──► RRF Fusion   │
-                    │  (HyDE,        (multi-query,           │         │        │
-                    │   rewrite,      HyDE embed)            │         ▼        │
-                    │   multi-query)                         │    LLM Rerank   │
-                    │                                        │         │        │
-                    │                                        │         ▼        │
-                    │                                        │    Generate +    │
-                    │                                        │    Citations     │
-                    └────────────────────────────────────────┴─────────────────┘
-                                                 │
-                    ┌────────────────────────────▼─────────────────────────────┐
-                    │         PostgreSQL + pgvector                             │
-                    │  api_document       — metadata + status + progress       │
-                    │  api_documentchunk  — text │ parent_text │ vector(768)   │
-                    │                            │ page_number │ HNSW index    │
-                    └────────────────────────────┬─────────────────────────────┘
-                                                 │
-                    ┌────────────────────────────▼─────────────────────────────┐
-                    │         Redis + Celery Worker                             │
-                    │  Redis  — message broker (queues ingestion jobs)         │
-                    │  Celery — background worker: chunks → embeds → saves     │
-                    │           updates chunks_done every 50 chunks            │
-                    └──────────────────────────────────────────────────────────┘
+1. Create a fresh [Neon Free](https://neon.com/) project. In Connect, disable connection pooling and copy the direct PostgreSQL URL. Keep this private. Use a separate demo database because the service runs migrations with this account.
+2. Push the repository including render.yaml, Dockerfile.free and Dockerfile.free.dockerignore to a GitHub repository you control. Do not commit secrets or database files.
+3. In [Render](https://dashboard.render.com/) choose New → Blueprint, connect that repository and verify that the only resource is a Free web service. Set NEON_URL to the URL above, GEMINI_API_KEY to a new key from a billing-disabled Google AI Studio project, and FIRST_PASSWORD to a new random password of at least 16 characters. Render generates SECRET_KEY.
+4. Deploy and visit the onrender.com address. Sign in as reader. FIRST_PASSWORD only initializes an empty database. Changing this variable later does not reset an existing password.
+
+No paid API key, standalone worker, Render database or custom domain is needed. The Blueprint enables Gemini embeddings and chat. Keep Google billing disabled. The app's rate limits do not guarantee zero charges on a paid project. Set EXTRACTIVE_ONLY=1 for offline matching and re-upload files when switching back to Gemini. Use small, non-sensitive demo files. Jobs run inside the web service on startup and document activity. Reopen the document list to resume interrupted processing. Expect sleep, cold starts and monthly limits. Stay on both free plans and leave billing disabled. Run python check_free.py from backend after building the frontend to smoke test the single-service layout on SQLite. Add --mock-gemini to test the Gemini path without network calls.
+
+## Local verification without credentials
+
+See [verification results and release gates](VERIFICATION.md) for the measured workload, browser test and evaluation commands.
+
+Use Python 3.13 in a fresh virtual environment and Node 22. From the repository root run the following in PowerShell.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r backend/requirements.txt
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run build
+Set-Location backend
+$env:SECRET_KEY = python -c "import secrets; print(secrets.token_hex(32))"
+$env:EXTRACTIVE_ONLY = '1'
+$env:LOCAL_SQLITE = 'local.sqlite3'
+python manage.py test
+python benchmark.py
 ```
 
----
+The benchmark creates a randomly named, ignored SQLite file with synthetic data, starts two loopback APIs and a worker, verifies the compiled frontend is served, and shuts down the processes. Run it from backend. For an interactive local session initialize with `python manage.py migrate --run-syncdb`, then `python manage.py createsuperuser`. Start `uvicorn main:app` and `python worker.py` from backend in shells with the same environment. Run `npm run dev` from frontend. Open the Vite URL. Local extractive mode returns matching text verbatim. It skips embedding and generation. Reingest these documents when switching to Gemini.
 
-## Upload Flow (Async — returns in ~1 second)
+## Compose
 
-```
-Browser → POST /api/documents/upload/
-              ↓ ~1 second
-          202 Accepted { id: 42, status: "pending" }
-              ↓
-          Job pushed to Redis ──► Celery worker picks it up
-                                        ↓
-                               chunks PDF with NLTK
-                               for each chunk → Gemini embed → save
-                               updates chunks_done every 50 chunks
-                               pauses 60s every 80 chunks (rate limit)
-                                        ↓
-                               status = "done"
+Use a dedicated database. Copy .env.example to .env and backend/.env.example to backend/.env. Generate separate random database passwords and a SECRET_KEY of at least 32 characters. Set GEMINI_API_KEY on the backend or explicitly choose EXTRACTIVE_ONLY=1 for a disposable smoke deployment. Avoid setting LOCAL_SQLITE in Compose. Review model, price and quota settings.
 
-Browser polls GET /api/documents/42/status/ every 2s
-  → shows live progress bar: "350 / 2050 chunks embedded"
-  → stops when status = "done", document list refreshes
+```sh
+docker compose config -q
+docker compose up --build -d --wait
+docker compose run --rm migrate python manage.py createsuperuser
+docker compose ps
+docker compose logs --tail 50 backend worker
 ```
 
-## Chat Flow
+Open http://127.0.0.1:8080. Only the web proxy publishes a port. Put a trusted TLS terminator in front before any remote access. The bootstrap account is for administration. Provision ordinary accounts through the restricted migration container, using Django's create_user and an interactive password prompt. No public registration endpoint is exposed.
 
-```
-Browser → POST /api/chat/ { question, top_k, evaluate }
-              ↓
-   [1] query_processor.py
-       rewrite_query()         → cleaner, self-contained query
-       generate_multi_queries() → 2 alternative phrasings
-       generate_hyde_passage()  → hypothetical answer passage
-       → 4 query strings total
-              ↓
-   [2] retrieval.py
-       BM25 keyword search over all child chunks
-       pgvector ANN cosine search × 4 (one per query variant)
-       RRF fusion of all 5 ranked lists → top_k × 3 candidates
-              ↓
-   [3] reranking.py
-       Gemini scores all candidates 1–10 in one call → top_k chunks
-              ↓
-   [4] llm.py
-       Numbered passages [1][2]... sent to Gemini 2.5 Flash
-       → { answer with inline citations, citations list }
-              ↓
-   [5] (optional) evaluation.py
-       faithfulness / answer relevancy / context relevancy scores
-              ↓
-   { answer, citations, sources_used, evaluation? }
-```
+## API changes
 
----
-
-## Advanced RAG Features
-
-| Feature | What it does |
-|---|---|
-| **Semantic chunking** | NLTK sentence-aware splits — no mid-sentence cuts |
-| **Parent-child hierarchy** | Small child chunk retrieved, wide parent chunk sent to LLM |
-| **Task-type embeddings** | `RETRIEVAL_DOCUMENT` at index time, `RETRIEVAL_QUERY` at query time |
-| **Query rewriting** | Gemini rewrites ambiguous queries before retrieval |
-| **Multi-query generation** | 2 alternative phrasings to cover different vocabulary |
-| **HyDE** | Hypothetical Document Embedding — embeds a fake answer, not the question |
-| **Hybrid search** | BM25 (keyword) + pgvector ANN (semantic) run in parallel |
-| **RRF fusion** | Reciprocal Rank Fusion merges all ranked lists — no score normalisation needed |
-| **LLM reranking** | Gemini scores all candidates 1–10 in one call, keeps top-k |
-| **Structured citations** | Inline `[1][2]` markers + expandable source cards with page numbers |
-| **RAG evaluation** | Faithfulness, Answer Relevancy, Context Relevancy (opt-in) |
-| **pgvector HNSW** | O(log n) approximate nearest-neighbour — production-scale vector search |
-| **Async ingestion** | Celery + Redis — upload returns 202 in ~1s, embedding runs in background |
-| **Live progress bar** | Frontend polls `/status/` every 2s, shows chunks_done / chunks_total |
-
----
-
-## Tech Stack
-
-| Layer | Technology |
-|---|---|
-| Frontend | React 18 + Vite |
-| Backend | Django 4.2 + Django REST Framework |
-| LLM | Google Gemini 2.5 Flash |
-| Embeddings | Google Gemini `gemini-embedding-001` (768-dim, task-typed) |
-| Vector store | PostgreSQL 16 + pgvector (HNSW index) |
-| Keyword search | rank-bm25 |
-| Chunking | NLTK sentence tokenisation + parent-child windows |
-| PDF parsing | pdfplumber |
-| Task queue | Celery 5.3 |
-| Message broker | Redis 7 |
-| Container | Docker + Docker Compose |
-
----
-
-## File-by-File Guide
-
-Every file in the project — what it is, why it exists.
-
----
-
-### Root
-
-| File | What it is | Why it exists |
-|---|---|---|
-| `docker-compose.yml` | Defines 5 services: postgres, redis, backend, celery_worker, frontend | One command starts the entire stack |
-| `README.md` | This file | Architecture, file guide, API reference |
-
----
-
-### `backend/` — Entry points
-
-| File | What it is | Why it exists |
-|---|---|---|
-| `manage.py` | Django CLI | Runs migrations, dev server, shell |
-| `Dockerfile` | Container build script | Installs deps, starts gunicorn in Docker |
-| `requirements.txt` | Pinned Python dependencies | Reproducible installs |
-| `.env` / `.env.example` | Runtime secrets | Keeps API keys out of source code |
-
----
-
-### `backend/rag_assistant/` — Django project config
-
-| File | What it is | Why it exists |
-|---|---|---|
-| `settings.py` | All Django config: DB, apps, CORS, Celery broker URL | Central config, reads secrets from `.env` |
-| `urls.py` | Root URL router — mounts `/api/` prefix | Every URL must be registered here first |
-| `wsgi.py` | WSGI entry point | Used by gunicorn in production |
-| `celery.py` | Creates the Celery application object | Required for Celery to discover Django tasks |
-| `__init__.py` | Imports Celery app at Django startup | Ensures Celery is initialised before any task is called |
-
----
-
-### `backend/api/` — Application code
-
-| File | What it is | Why it exists |
-|---|---|---|
-| `models.py` | Defines `Document` and `DocumentChunk` tables | ORM schema — Django generates SQL from these classes |
-| `views.py` | HTTP handlers: ChatView, DocumentUploadView, DocumentStatusView, DocumentListView, DocumentDeleteView | Maps HTTP verbs to business logic |
-| `serializers.py` | Input validation + JSON output formatting | Keeps validation out of views; DRF convention |
-| `urls.py` | `/api/*` URL patterns | Connects URL paths to view classes |
-| `tasks.py` | Celery task `ingest_document` | Runs the slow embedding loop outside the HTTP request |
-| `admin.py` | Registers models in Django admin | Lets you browse DB records at `/admin/` |
-| `apps.py` | App config class | Required by Django's app registry |
-
----
-
-### `backend/api/migrations/` — Schema version history
-
-| File | What it changes |
-|---|---|
-| `0001_initial.py` | Creates `Document` and `DocumentChunk` tables |
-| `0002_advanced_rag.py` | Adds pgvector extension, HNSW index, `parent_text`, `page_number` |
-| `0003_document_status.py` | Adds `status`, `chunks_total`, `chunks_done`, `error_message` to `Document` |
-
----
-
-### `backend/api/services/` — RAG pipeline modules
-
-Each service has a single responsibility. They never call each other in a circle.
-
-| File | What it does | Who calls it |
-|---|---|---|
-| `document_processor.py` | Extracts text from PDF/TXT page-by-page (pdfplumber), tokenises sentences (NLTK), builds parent-child chunk pairs with 50% sliding window overlap | `tasks.py` |
-| `embeddings.py` | Calls Gemini `gemini-embedding-001` with the correct task type and returns a 768-dim float list | `tasks.py`, `retrieval.py` |
-| `query_processor.py` | Produces 4 query variants from the raw user question: rewritten query, 2 multi-query alternatives, 1 HyDE hypothetical passage | `retrieval.py` |
-| `retrieval.py` | Runs BM25 + pgvector ANN cosine search for each query variant, fuses all ranked lists with RRF, returns top candidates | `views.py` |
-| `reranking.py` | Sends all candidates to Gemini in one call, asks it to score each 1–10 for relevance, returns top-k | `views.py` |
-| `llm.py` | Numbers passages, builds grounded-generation prompt, calls Gemini 2.5 Flash, extracts inline citation markers | `views.py` |
-| `evaluation.py` | Measures faithfulness / answer relevancy / context relevancy using Gemini-as-judge (opt-in, adds ~3 API calls) | `views.py` |
-
----
-
-### `frontend/` — Entry points
-
-| File | What it is | Why it exists |
-|---|---|---|
-| `index.html` | HTML shell with `<div id="root">` | React mounts the entire app here |
-| `main.jsx` | Creates React root, renders `<App />` | Vite starts bundling from here |
-| `vite.config.js` | Build config + dev proxy (`/api → localhost:8000`) | Proxies API calls in dev so CORS is never an issue |
-| `nginx.conf` | Production config: serves static files + proxies `/api/` to backend | Replaces the Vite proxy when running in Docker |
-| `package.json` | JS dependencies + npm scripts | `npm run dev` / `npm run build` |
-| `Dockerfile` | Builds static files with Vite, copies to nginx image | Lean production container |
-
----
-
-### `frontend/src/` — React application
-
-| File | What it does |
-|---|---|
-| `App.jsx` | Root component — owns tab state (`chat` / `documents`) and `docRefreshKey`; controls which panel is visible |
-| `App.css` | Global layout styles: header, tab bar, shared colour tokens |
-| `components/ChatInterface.jsx` | Chat panel: input box, message list, loading spinner, citation toggle; manages `messages`, `input`, `loading` state |
-| `components/MessageBubble.jsx` | Renders one message: user bubble, assistant bubble with `[1][2]` citation cards, evaluation score chips |
-| `components/DocumentUpload.jsx` | Drop zone, live progress bar (polls `/status/` every 2s), document list with delete buttons; manages `uploading`, `uploadProgress`, `documents` state |
-
----
-
-## API Reference
-
-### `POST /api/chat/`
-```json
-{ "question": "Who was Tsar Nicholas II?", "top_k": 5, "evaluate": false, "use_query_transform": true }
-```
-Response `200 OK`:
-```json
-{
-  "answer": "Nicholas II was of the Romanov dynasty [1].",
-  "citations": [{ "index": 1, "document_name": "history.pdf", "page_number": 4, "excerpt": "..." }],
-  "sources_used": 5,
-  "evaluation": { "faithfulness": 0.92, "answer_relevancy": 0.88, "context_relevancy": 0.85 }
-}
-```
-
-### `POST /api/documents/upload/`
-Multipart form-data, field `file`. PDF or TXT, max 100 MB. Returns `202 Accepted` immediately.
-```json
-{ "id": 42, "name": "doc.pdf", "status": "pending", "chunks_total": 0, "chunks_done": 0 }
-```
-
-### `GET /api/documents/<id>/status/`
-```json
-{ "id": 42, "status": "processing", "chunks_total": 2050, "chunks_done": 350, "error_message": "" }
-```
-`status` values: `pending` → `processing` → `done` | `failed`
-
-### `GET /api/documents/`
-Returns list with `status`, `chunk_count`, `chunks_done`, `chunks_total` per document.
-
-### `DELETE /api/documents/<id>/`
-Deletes document + all chunks (CASCADE). Returns `204 No Content`.
-
----
-
-## Quick Start
-
-### Option A — Native
-
-```bash
-# 1. PostgreSQL + pgvector
-sudo apt install -y postgresql-16 postgresql-16-pgvector
-sudo -u postgres psql -c "CREATE ROLE raguser WITH LOGIN PASSWORD 'StrongPass123!';"
-sudo -u postgres psql -c "CREATE DATABASE ragdb OWNER raguser;"
-sudo -u postgres psql -d ragdb -c "CREATE EXTENSION IF NOT EXISTS vector;"
-
-# 2. Redis
-sudo apt install -y redis-server
-
-# 3. Backend (Terminal 1)
-cd backend
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env        # add GEMINI_API_KEY
-python manage.py migrate
-python manage.py runserver  # → http://localhost:8000
-
-# 4. Celery worker (Terminal 2)
-cd backend && source .venv/bin/activate
-celery -A rag_assistant worker --loglevel=info
-
-# 5. Frontend (Terminal 3)
-cd frontend && npm install && npm run dev  # → http://localhost:5173
-```
-
-### Option B — Docker
-
-```bash
-cp backend/.env.example backend/.env
-# set GEMINI_API_KEY in backend/.env
-docker compose up --build
-# App → http://localhost  |  API → http://localhost:8000
-```
-
----
-
-## Environment Variables (`backend/.env`)
-
-| Variable | Required | Description |
-|---|---|---|
-| `SECRET_KEY` | Yes | Django secret key |
-| `DEBUG` | Yes | `True` for dev, `False` in production |
-| `ALLOWED_HOSTS` | Yes | Comma-separated hostnames |
-| `CORS_ALLOWED_ORIGINS` | Yes | Comma-separated frontend origins |
-| `GEMINI_API_KEY` | Yes | Google AI Studio API key |
-| `POSTGRES_DB` | Yes | Database name (default: `ragdb`) |
-| `POSTGRES_USER` | Yes | Database user (default: `raguser`) |
-| `POSTGRES_PASSWORD` | Yes | Database password |
-| `POSTGRES_HOST` | Yes | `localhost` (native) or `postgres` (Docker) |
-| `POSTGRES_PORT` | No | Default: `5432` |
-| `POSTGRES_SSLMODE` | No | `prefer` (local) or `require` (cloud DB) |
-| `CELERY_BROKER_URL` | No | Default: `redis://localhost:6379/0` |
-# RAG
+* POST /api/login/ with JSON username and password returns token and expires. Send Authorization with a Bearer token on document, evaluation, chat and logout routes. POST /api/logout/ revokes the token. Legacy cookies are ignored. A refresh clears browser memory and requires login again.
+* The five original chat and document routes retain trailing slashes. JSON chat accepts question, top_k (1–20), use_query_transform and evaluate. Generation is non-streaming. History is display-only and limited to 20 exchanges. Requests stand alone.
+* Uploads accept one multipart file field named file. The limit is now 10 MiB for PDF or UTF-8 text. Poll the status route or document list. Only completed documents are searchable. The status route adds document fields. Delete still returns 204.
+* Optional Idempotency-Key on upload and chat. Key reuse with different content returns 409. Default upload deduplication by owner, filename and content lasts 24 hours. A failed upload can be submitted again. Default chat deduplication uses the scoped request until cache expiry. Concurrent duplicates return 409 with a retry delay.
+* Evaluation now returns evaluation_id when passages exist. Poll GET /api/evaluations/{id}/ for state and result. The rubric scores correctness, groundedness and citations. Extractive mode rejects evaluation. The API returns an error string and, for throttling, retry_after and Retry-After. Errors no longer expose upstream messages. Requests require a content length for POST.
+* The same-origin client uses /api/ in development and deployment. The former VITE_API_URL setting is unused. No streaming or shared tenant workspace is assumed.

@@ -1,0 +1,49 @@
+name: verify
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: folio_rehearsal
+          POSTGRES_USER: raguser
+          POSTGRES_PASSWORD: ci-only
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U raguser" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      POSTGRES_DB: folio_rehearsal
+      POSTGRES_PASSWORD: ci-only
+      SECRET_KEY: ci-only-never-use-this-in-a-deployment
+      EXTRACTIVE_ONLY: "1"
+      RUNTIME_PASSWORD: ci-runtime
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - uses: actions/setup-node@v4
+        with: {node-version: "22"}
+      - run: npm ci && npm run build
+        working-directory: frontend
+      - run: |
+          pip install -r requirements.txt
+          pip check
+          python manage.py makemigrations --check --dry-run
+          python rehearsal.py
+          python manage.py test
+          python check_free.py
+          python check_free.py --mock-gemini
+          python benchmark.py
+        working-directory: backend
+      - run: docker build -f Dockerfile.free -t folio-render:ci .
+      - run: |
+          printf 'SECRET_KEY=%s\nEXTRACTIVE_ONLY=1\n' "$SECRET_KEY" > backend/.env
+          docker compose config -q
+          docker compose up -d --build --wait --wait-timeout 180
+          curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8080/
+          docker compose exec -T backend python -c "import httpx; assert httpx.get('http://localhost:8000/ready').is_success"
+      - if: always()
+        run: docker compose down

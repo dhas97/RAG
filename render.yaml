@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: folio-rag
+    branch: deploy-render
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile.free
+    healthCheckPath: /health
+    envVars:
+      - key: NEON_URL
+        sync: false
+      - key: FIRST_PASSWORD
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: CHAT_MODEL
+        value: gemini-3.5-flash-lite
+      - key: SECRET_KEY
+        generateValue: true
+      - key: EXTRACTIVE_ONLY
+        value: "0"
+      - key: PROVIDER_MODEL_RPM
+        value: "8"
+      - key: PROVIDER_TPM
+        value: "30000"
+      - key: CHAT_CONCURRENCY
+        value: "1"
+      - key: QUEUE_SIZE
+        value: "3"
+      - key: OPENBLAS_NUM_THREADS
+        value: "1"

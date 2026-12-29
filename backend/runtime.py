@@ -29,9 +29,9 @@ DATABASES = {
 }
 if env("NEON_URL") and not env("LOCAL_SQLITE"):
     import certifi
-    from psycopg2.extensions import parse_dsn
+    from neon_config import parse_neon_url
 
-    params = parse_dsn(env("NEON_URL"))
+    params = parse_neon_url(env("NEON_URL"))
     DATABASES["default"].update(
         NAME=params["dbname"],
         USER=params["user"],

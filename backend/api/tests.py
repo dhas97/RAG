@@ -253,6 +253,55 @@ class Contracts(TransactionTestCase):
             )
             self.assertEqual(r.json()["answer"], REFUSAL)
 
+    def test_resume_summary(self):
+        from unittest.mock import AsyncMock
+
+        question = "Summarize the document in five points."
+
+        def ask(q=question):
+            return self.client.post(
+                "/api/chat/", headers=self.headers, json={"question": q}
+            )
+
+        doc = Document.objects.create(
+            owner=self.a, name="resume.pdf", status="processing"
+        )
+        self.assertEqual(ask().status_code, 409)
+        doc.status = "done"
+        doc.save()
+        for i in range(11):
+            DocumentChunk.objects.create(
+                document=doc,
+                chunk_index=i,
+                text=f"Built project {i}.",
+                page_number=i + 1,
+            )
+        private = Document.objects.create(
+            owner=self.b, name="private.pdf", status="done"
+        )
+        DocumentChunk.objects.create(
+            document=private, chunk_index=0, text="Hidden details."
+        )
+        self.assertEqual(ask("Summarize private.pdf").status_code, 404)
+        self.assertEqual(retrieve(self.a.pk, question, None, 5), [])
+        response = ask().json()
+        self.assertEqual(response["sources_used"], 5)
+        self.assertIn("project 10", response["answer"])
+        self.assertNotIn("Hidden", str(response))
+        with (
+            patch("pipeline.OFFLINE", False),
+            patch(
+                "pipeline.call", new=AsyncMock(return_value="Built project 10. [5]")
+            ) as model,
+        ):
+            result = ask().json()
+            self.assertEqual(result["citations"][0]["page_number"], 11)
+            model.assert_awaited_once()
+            self.assertNotIn("Hidden", model.await_args.args[2])
+        Document.objects.create(owner=self.a, name="notes.txt", status="done")
+        self.assertEqual(ask().status_code, 409)
+        self.assertEqual(ask("Summarize resume.pdf in five points.").status_code, 200)
+
     def test_evaluation(self):
         from controls import enqueue
         from pipeline import corpus

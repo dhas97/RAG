@@ -1,7 +1,7 @@
 """Validate Render database settings without exposing credentials in startup logs."""
 
-from psycopg2 import ProgrammingError
-from psycopg2.extensions import parse_dsn
+from psycopg import ProgrammingError
+from psycopg.conninfo import conninfo_to_dict as parse_dsn
 
 
 def parse_neon_url(value: str) -> dict[str, str]:

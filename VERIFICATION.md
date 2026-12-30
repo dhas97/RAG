@@ -1,5 +1,11 @@
 # Verification record
 
+## FastAPI migration
+
+Run `python -m unittest test_api test_neon_config` from backend. CI creates a PostgreSQL fixture with the pinned earlier release in a disposable virtual environment. The current environment must have no Django package. It runs Alembic twice and verifies the old bearer token, login, document retrieval, vector and job deletion. A second empty database exercises the new schema. See the branch’s GitHub Actions run for current results.
+
+## Historical measurements before ORM replacement
+
 Local Windows, Python 3.13, Node 22. No production data or provider credentials used.
 
 | Check | Observed |

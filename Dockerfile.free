@@ -8,12 +8,11 @@ RUN npm run build
 
 FROM python:3.13-slim
 WORKDIR /app
-ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 DJANGO_SETTINGS_MODULE=runtime
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && pip check
 COPY backend/*.py ./
-COPY backend/api/__init__.py backend/api/apps.py backend/api/models.py ./api/
-COPY backend/api/migrations ./api/migrations
+COPY backend/migrations ./migrations
 COPY --from=ui /ui/dist ./dist
 USER 10001
 CMD ["python","free.py"]

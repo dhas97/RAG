@@ -37,22 +37,23 @@ def run():
         LOCAL_SQLITE="bench-" + secrets.token_hex(6) + ".sqlite3",
         EXTRACTIVE_ONLY="0" if live else "1",
         USER_RPM="300",
-        DJANGO_SETTINGS_MODULE="runtime",
     )
     import main
-    from django.core.management import call_command
+    from upgrade import migrate
+    from auth import create_user
+    from database import run_sync
     from pipeline import retrieve, REFUSAL
     from provider import call
     import asyncio
 
     async def query_vector(question):
         async with httpx.AsyncClient(timeout=20) as provider:
-            return await call(provider, owner.pk, question, "RETRIEVAL_QUERY")
+            return await call(provider, owner.id, question, "RETRIEVAL_QUERY")
 
-    call_command("migrate", run_syncdb=True, verbosity=0)
+    migrate()
     password = secrets.token_urlsafe()
-    owner = main.User.objects.create_user("reader", password=password)
-    main.User.objects.create_user("other", password=password)
+    owner = create_user("reader", password=password)
+    create_user("other", password=password)
     main.app.mount("/", StaticFiles(directory="../frontend/dist", html=True))
     with ExitStack() as stack:
         url = start(stack, main.app)
@@ -120,8 +121,8 @@ def run():
         for q, doc, expected in suite["queries"]:
             vector = asyncio.run(query_vector(q)) if live else None
             t = time.perf_counter()
-            hits = retrieve(owner.pk, q, vector, 3)
-            assert all(c.document.owner_id == owner.pk for c in hits)
+            hits = run_sync(retrieve, owner.id, q, vector, 3)
+            assert all(c.document.owner_id == owner.id for c in hits)
             latency.append(1000 * (time.perf_counter() - t))
             data = (
                 client.post(
@@ -220,19 +221,20 @@ def run():
         )
         assert not errors and all(recall + correct + grounded + citations + missing)
         # Seed quota events, then cross the last RPM boundary on different processes.
-        from api.models import Usage
+        from models import Usage
+        from sqlalchemy import select, func
 
-        Usage.objects.bulk_create(
-            [
-                Usage(actor=str(owner.pk), model="http")
-                for _ in range(
-                    299
-                    - Usage.objects.filter(
-                        actor=str(owner.pk), model__startswith="http"
-                    ).count()
+        def seed(s):
+            count = s.scalar(
+                select(func.count(Usage.id)).where(
+                    Usage.actor == str(owner.id), Usage.model.startswith("http")
                 )
-            ]
-        )
+            )
+            s.add_all(
+                [Usage(actor=str(owner.id), model="http") for _ in range(299 - count)]
+            )
+
+        run_sync(seed)
         assert client.get("/api/documents/", headers=headers).status_code == 200
         assert (
             client.get(second + "/api/documents/", headers=headers).status_code == 429

@@ -32,7 +32,7 @@ services:
     environment:
       <<: *db
       RUNTIME_PASSWORD: ${RUNTIME_PASSWORD:?Set RUNTIME_PASSWORD}
-    command: python upgrade.py
+    command: python upgrade.py --grant-role
     depends_on:
       postgres: {condition: service_healthy}
   backend:

@@ -2,10 +2,8 @@
 !backend/
 !backend/*.py
 !backend/requirements.txt
-!backend/api/
-!backend/api/*.py
-!backend/api/migrations/
-!backend/api/migrations/*.py
+!backend/migrations/
+!backend/migrations/**
 !frontend/
 !frontend/package*.json
 !frontend/vite.config.js

@@ -22,6 +22,7 @@ jobs:
       RUNTIME_PASSWORD: ci-runtime
     steps:
       - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
       - uses: actions/setup-python@v5
         with: {python-version: "3.13"}
       - uses: actions/setup-node@v4
@@ -31,9 +32,32 @@ jobs:
       - run: |
           pip install -r requirements.txt
           pip check
-          python manage.py makemigrations --check --dry-run
+          python -c "import importlib.util; assert importlib.util.find_spec('django') is None"
+          # Seed a real database using the last release in a disposable environment.
+          mkdir "$RUNNER_TEMP/legacy"
+          git archive 36ba49b4dbd094cc9a429d6460e941bda1e6f170 | tar -x -C "$RUNNER_TEMP/legacy"
+          (
+            cd "$RUNNER_TEMP/legacy"
+            python -m venv .old
+            .old/bin/pip install -q -r requirements.txt
+            .old/bin/python manage.py migrate --noinput
+            .old/bin/python - <<'PY'
+          import main, os
+          from api.models import DocumentChunk
+          user = main.User.objects.create_user("reader",password="fixture-only-password")
+          doc = main.Document.objects.create(name="old.txt",owner=user,status="done")
+          DocumentChunk.objects.create(document=doc,text="Orchid Friday",chunk_index=0,embedding=[1.]+[0.]*767)
+          main.Job.objects.create(document=doc,owner=user,due=main.now(),payload=b"",state="done",trace="")
+          session=main.authenticate(main.Login(username="reader",password="fixture-only-password"),"localhost")
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              print("FIXTURE_TOKEN="+session.token,file=f)
+          PY
+          )
+        working-directory: backend
+      - run: |
           python rehearsal.py
-          python manage.py test
+          PGPASSWORD=ci-only createdb -h localhost -U raguser folio_tests
+          TEST_DATABASE=folio_tests python -m unittest test_api test_neon_config
           python check_free.py
           python check_free.py --mock-gemini
           python benchmark.py

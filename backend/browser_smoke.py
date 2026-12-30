@@ -49,16 +49,16 @@ def run():
         SECRET_KEY=secrets.token_hex(32),
         LOCAL_SQLITE="browser-" + secrets.token_hex(6) + ".sqlite3",
         EXTRACTIVE_ONLY="1",
-        DJANGO_SETTINGS_MODULE="runtime",
     )
     import main
     from benchmark import child, start
-    from django.core.management import call_command
+    from upgrade import migrate
+    from auth import create_user
     from fastapi.staticfiles import StaticFiles
 
-    call_command("migrate", run_syncdb=True, verbosity=0)
+    migrate()
     password = secrets.token_urlsafe()
-    main.User.objects.create_user("reader", password=password)
+    create_user("reader", password=password)
     main.app.mount("/", StaticFiles(directory="../frontend/dist", html=True))
     with ExitStack() as stack:
         url = start(stack, main.app)

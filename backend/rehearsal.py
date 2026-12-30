@@ -1,48 +1,41 @@
-"""CI only. Build an isolated PostgreSQL fixture using historical migrations."""
+"""Verify the previous release's database using only the new application's imports."""
 
-import bootstrap  # noqa: F401
-import os, secrets
-from django.db import connection
-from django.db.migrations.executor import MigrationExecutor
-from django.contrib.auth.hashers import make_password
-from django.core.management import call_command
-
-if (
-    os.getenv("CI") != "true"
-    or connection.settings_dict["NAME"] != "folio_rehearsal"
-    or connection.introspection.table_names()
-):
-    raise SystemExit("Requires an empty disposable CI database")
-targets = [
-    ("api", "0003_document_status"),
-    ("auth", "0012_alter_user_first_name_max_length"),
-]
-executor = MigrationExecutor(connection)
-executor.migrate(targets)
-apps = executor.loader.project_state(targets).apps
-password = secrets.token_urlsafe()
-user = apps.get_model("auth", "User").objects.create(
-    username="reader", password=make_password(password)
-)
-doc = apps.get_model("api", "Document").objects.create(name="old.txt", status="done")
-apps.get_model("api", "DocumentChunk").objects.create(
-    document=doc, chunk_index=0, text="Orchid Friday", embedding=[1.0] + [0.0] * 767
-)
-call_command("migrate", interactive=False)
-from main import app, Document
+import os
 from fastapi.testclient import TestClient
+from sqlalchemy import select
+from database import engine, run_sync
+from models import DocumentChunk, Job
+from upgrade import migrate
+from main import app
 
+if not (
+    os.getenv("CI") == "true"
+    and engine.url.database == "folio_rehearsal"
+    and engine.url.host == "localhost"
+):
+    raise SystemExit("Use the disposable CI database")
+migrate()
+migrate()
+headers = {"Authorization": "Bearer " + os.environ["FIXTURE_TOKEN"]}
 with TestClient(app) as client:
-    token = client.post(
-        "/api/login/", json=dict(username=user.username, password=password)
-    ).json()["token"]
-    headers = {"Authorization": "Bearer " + token}
-    assert client.get("/api/documents/", headers=headers).json() == []
-    Document.objects.filter(pk=doc.pk, owner=None).update(owner_id=user.pk)
+    docs = client.get("/api/documents/", headers=headers).raise_for_status().json()
+    assert len(docs) == 1 and docs[0]["name"] == "old.txt"
+    login = client.post(
+        "/api/login/", json={"username": "reader", "password": "fixture-only-password"}
+    ).raise_for_status()
+    assert login.json()["token"]
+    assert run_sync(lambda s: s.scalar(select(DocumentChunk)).embedding[0]) == 1.0
     assert (
         "Friday"
-        in client.post(
-            "/api/chat/", headers=headers, json={"question": "Orchid"}
-        ).json()["answer"]
+        in client.post("/api/chat/", headers=headers, json={"question": "Orchid"})
+        .raise_for_status()
+        .json()["answer"]
     )
-    assert Document.objects.get().chunks.get().embedding[0] == 1.0
+    assert (
+        client.delete(f"/api/documents/{docs[0]['id']}/", headers=headers).status_code
+        == 204
+    )
+    assert run_sync(lambda s: s.scalar(select(Job.id))) is None
+    assert run_sync(lambda s: s.scalar(select(DocumentChunk.id))) is None
+    assert client.post("/api/logout/", headers=headers).status_code == 204
+    assert client.get("/api/documents/", headers=headers).status_code == 401

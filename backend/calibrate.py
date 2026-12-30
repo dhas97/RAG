@@ -27,13 +27,15 @@ def main():
     import worker
     from controls import enqueue
     from pipeline import corpus
-    from django.core.management import call_command
-    from django.contrib.auth.models import User
+    from upgrade import migrate
+    from auth import create_user
+    from database import run_sync
+    from models import Job
 
     if not os.getenv("GEMINI_API_KEY"):
         raise SystemExit("GEMINI_API_KEY required")
-    call_command("migrate", run_syncdb=True, verbosity=0)
-    uid = User.objects.create_user("reviewer").pk
+    migrate()
+    uid = create_user("reviewer", secrets.token_urlsafe()).id
 
     async def score():
         async with httpx.AsyncClient(timeout=20) as client:
@@ -42,9 +44,9 @@ def main():
     agreements = {k: [] for k in keys}
     for n, r in enumerate(rows):
         data = json.dumps([r["question"], r["answer"], r["evidence"]]).encode()
-        job = enqueue(uid, data, scope=corpus(uid))
+        job = run_sync(enqueue, uid, data, scope=run_sync(corpus, uid))
         asyncio.run(score())
-        job.refresh_from_db()
+        job = run_sync(lambda s: s.get(Job, job.id))
         if job.state != "done":
             raise SystemExit(f"Judge unavailable for row {n + 1}: {job.state}")
         for k in keys:

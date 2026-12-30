@@ -15,7 +15,9 @@ os.environ.update(
 password = os.environ["FIRST_PASSWORD"]
 import free
 
-assert free.connection.vendor == "sqlite"
+from database import sqlite
+
+assert sqlite
 free.provision()
 free.provision()
 calls = []

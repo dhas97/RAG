@@ -9,32 +9,22 @@ import uvicorn
 from fastapi.staticfiles import StaticFiles
 
 os.environ.setdefault("EXTRACTIVE_ONLY", "1")
-from main import app, lifespan, User, log, db
+from main import app, lifespan, log, db
 from worker import cleanup, run_one
-from django.db import connection
-from django.core.management import call_command
-from django.db.migrations.recorder import MigrationRecorder
+from database import run_sync
+from sqlalchemy import select
+from auth import create_user
+from models import User
+from upgrade import migrate
 
 
 def provision():
-    history = MigrationRecorder(connection).applied_migrations()
-    if ("api", "0001_initial") in history and (
-        "api",
-        "0002_advanced_rag",
-    ) not in history:
-        raise RuntimeError("Legacy schema detected. Use a fresh demo database.")
-    call_command(
-        "migrate",
-        interactive=False,
-        verbosity=0,
-        run_syncdb=connection.vendor == "sqlite",
-    )
+    migrate()
     password = os.environ.pop("FIRST_PASSWORD", "")
-    if not User.objects.exists():
+    if not run_sync(lambda s: s.scalar(select(User.id).limit(1))):
         if len(password) < 16:
             raise RuntimeError("Choose FIRST_PASSWORD of at least 16 characters")
-        User.objects.create_user(username="reader", password=password)
-    connection.close()
+        create_user(username="reader", password=password)
 
 
 async def drain(client, wake):

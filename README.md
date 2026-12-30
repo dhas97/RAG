@@ -1,8 +1,8 @@
 # Folio
 
-Folio is a private document search and chat application. FastAPI serves the API, a separate Python worker handles ingestion and evaluation, and React runs behind Nginx. PostgreSQL with pgvector stores the application state. Django supplies the ORM, migrations and password verification.
+Folio is a private document search and chat application. FastAPI serves the API, a separate Python worker handles ingestion and evaluation, and React runs behind Nginx. PostgreSQL with pgvector stores the application state. SQLAlchemy 2 uses async Psycopg 3 for PostgreSQL and aiosqlite for local checks. Alembic manages the schema. Argon2id protects new passwords. The API and worker have no Django dependency.
 
-**Release status** — Local two-process API and worker smoke tests passed with SQLite and extractive answers. Deployment requires the PostgreSQL rehearsal, provider validation and an authorized host. Read [Operations and migration](OPERATIONS.md) before using existing data. LEGACY_README.md, TECHNICAL_DOCS.md and INTERVIEW_PREP.md describe the old release.
+**Release status** — See [Operations and migration](OPERATIONS.md) before using existing data. LEGACY_README.md, TECHNICAL_DOCS.md and INTERVIEW_PREP.md describe the old release.
 
 ## Free hosted demo
 
@@ -29,11 +29,11 @@ Set-Location backend
 $env:SECRET_KEY = python -c "import secrets; print(secrets.token_hex(32))"
 $env:EXTRACTIVE_ONLY = '1'
 $env:LOCAL_SQLITE = 'local.sqlite3'
-python manage.py test
+python -m unittest test_api test_neon_config
 python benchmark.py
 ```
 
-The benchmark creates a randomly named, ignored SQLite file with synthetic data, starts two loopback APIs and a worker, verifies the compiled frontend is served, and shuts down the processes. Run it from backend. For an interactive local session initialize with `python manage.py migrate --run-syncdb`, then `python manage.py createsuperuser`. Start `uvicorn main:app` and `python worker.py` from backend in shells with the same environment. Run `npm run dev` from frontend. Open the Vite URL. Local extractive mode returns matching text verbatim. It skips embedding and generation. Reingest these documents when switching to Gemini.
+The benchmark creates a randomly named, ignored SQLite file with synthetic data, starts two loopback APIs and a worker, verifies the compiled frontend is served, and shuts down the processes. Run it from backend. For an interactive local session initialize with `python upgrade.py --create-user reader`. Start `uvicorn main:app` and `python worker.py` from backend in shells with the same environment. Run `npm run dev` from frontend. Open the Vite URL. Local extractive mode returns matching text verbatim. It skips embedding and generation. Reingest these documents when switching to Gemini.
 
 ## Compose
 
@@ -42,12 +42,12 @@ Use a dedicated database. Copy .env.example to .env and backend/.env.example to 
 ```sh
 docker compose config -q
 docker compose up --build -d --wait
-docker compose run --rm migrate python manage.py createsuperuser
+docker compose run --rm migrate python upgrade.py --create-user reader
 docker compose ps
 docker compose logs --tail 50 backend worker
 ```
 
-Open http://127.0.0.1:8080. Only the web proxy publishes a port. Put a trusted TLS terminator in front before any remote access. The bootstrap account is for administration. Provision ordinary accounts through the restricted migration container, using Django's create_user and an interactive password prompt. No public registration endpoint is exposed.
+Open http://127.0.0.1:8080. Only the web proxy publishes a port. Put a trusted TLS terminator in front before any remote access. Run the same creation command with a different username for each private account. No public registration endpoint is exposed.
 
 ## API changes
 

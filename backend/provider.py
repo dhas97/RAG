@@ -1,20 +1,10 @@
 import asyncio, os, time, math, random
 import httpx
-from django.db import connections
+from database import db
 from controls import reserve, Fault, limit, log
 
 MODEL = os.getenv("CHAT_MODEL", "gemini-3.5-flash-lite")
 EMBED = "gemini-embedding-001"
-
-
-async def db(fn, *args, **kwargs):
-    def invoke():
-        try:
-            return fn(*args, **kwargs)
-        finally:
-            connections.close_all()
-
-    return await asyncio.to_thread(invoke)
 
 
 def price(embedding, inputs, outputs):
@@ -107,7 +97,7 @@ async def dispatch(client, user, text, task=None, system="", output=None):
                 raise Fault(503, "Model unavailable. Retry shortly.", 30) from None
         finally:
             usage.ms = int((time.monotonic() - started) * 1000)
-            await db(usage.save)
+            await db(lambda s: s.merge(usage))
             log(
                 "provider",
                 model=model,

@@ -9,6 +9,7 @@ import uvicorn
 from fastapi.staticfiles import StaticFiles
 
 os.environ.setdefault("EXTRACTIVE_ONLY", "1")
+os.environ.setdefault("ADMIN_USERNAME", "reader")
 from main import app, lifespan, log, db
 from worker import cleanup, run_one
 from database import run_sync

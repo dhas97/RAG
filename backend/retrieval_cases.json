@@ -1,0 +1,248 @@
+{
+  "sources": [
+    {
+      "id": "source-1",
+      "text": "Orchid registration closes Friday at noon.",
+      "answer": "Friday",
+      "queries": [
+        "When does Orchid registration close?",
+        "Orchid registration deadline",
+        "Which day is the Orchid closing date?",
+        "At noon when does registration close?"
+      ]
+    },
+    {
+      "id": "source-2",
+      "text": "Orchid workshop starts Monday in Room 9.",
+      "answer": "Monday",
+      "queries": [
+        "When does the Orchid workshop start?",
+        "Orchid workshop date",
+        "What happens on Monday in Room 9?",
+        "When is the workshop in Room 9?"
+      ]
+    },
+    {
+      "id": "source-3",
+      "text": "Domestic travel allowance is 40 euros per day.",
+      "answer": "40 euros",
+      "queries": [
+        "Domestic travel daily allowance?",
+        "What is the domestic travel allowance?",
+        "How much per day for domestic trips?",
+        "Allowance within the country for travel?"
+      ]
+    },
+    {
+      "id": "source-4",
+      "text": "International travel allowance is 85 euros per day.",
+      "answer": "85 euros",
+      "queries": [
+        "International travel daily allowance?",
+        "What is the international travel allowance?",
+        "How many euros for international trips?",
+        "Allowance for overseas travel?"
+      ]
+    },
+    {
+      "id": "source-5",
+      "text": "Equipment refunds take seven working days.",
+      "answer": "seven",
+      "queries": [
+        "Equipment refund processing time?",
+        "How long do equipment refunds take?",
+        "What takes seven working days?",
+        "Equipment reimbursement turnaround?"
+      ]
+    },
+    {
+      "id": "source-6",
+      "text": "Ticket refunds take two working days.",
+      "answer": "two",
+      "queries": [
+        "Ticket refund processing time?",
+        "How long do ticket refunds take?",
+        "What takes two working days?",
+        "Ticket reimbursement turnaround?"
+      ]
+    },
+    {
+      "id": "source-7",
+      "text": "Employee annual leave covers 24 paid days.",
+      "answer": "24",
+      "queries": [
+        "How many paid days of annual leave?",
+        "Employee annual leave entitlement?",
+        "Annual vacation allowance in days?",
+        "How much paid time off annually?"
+      ]
+    },
+    {
+      "id": "source-8",
+      "text": "Employee sick leave covers 12 paid days.",
+      "answer": "12",
+      "queries": [
+        "Employee sick leave entitlement?",
+        "How many paid days of sick leave?",
+        "Leave for illness in days?",
+        "How much sick time off?"
+      ]
+    },
+    {
+      "id": "source-9",
+      "text": "Desktop support opens at noon on weekends.",
+      "answer": "noon",
+      "queries": [
+        "When does desktop support open on weekends?",
+        "Desktop weekend opening time?",
+        "Which support opens at noon?",
+        "Weekend computer help hours?"
+      ]
+    },
+    {
+      "id": "source-10",
+      "text": "Desktop support opens at 8am on weekdays.",
+      "answer": "8am",
+      "queries": [
+        "When does desktop support open on weekdays?",
+        "Desktop weekday opening time?",
+        "Which support opens at 8am?",
+        "Weekday computer help hours?"
+      ]
+    },
+    {
+      "id": "source-11",
+      "text": "The Atlas API rate limit is 80 requests per minute.",
+      "answer": "80",
+      "queries": [
+        "Atlas API rate limit?",
+        "Atlas requests per minute?",
+        "What is the Atlas request quota?",
+        "API throughput for Atlas?"
+      ]
+    },
+    {
+      "id": "source-12",
+      "text": "The Atlas API timeout is 30 seconds.",
+      "answer": "30",
+      "queries": [
+        "Atlas API timeout?",
+        "How many seconds before Atlas times out?",
+        "Timeout value for Atlas requests?",
+        "How long does Atlas wait?"
+      ]
+    },
+    {
+      "id": "source-13",
+      "text": "Ravi built a Python inventory service with PostgreSQL.",
+      "answer": "Python",
+      "queries": [
+        "Ravi programming language?",
+        "Who built the inventory service?",
+        "Ravi Python project?",
+        "Which language for inventory service?"
+      ]
+    },
+    {
+      "id": "source-14",
+      "text": "Maya built a Java inventory service with Redis.",
+      "answer": "Java",
+      "queries": [
+        "Maya programming language?",
+        "Who built the service with Redis?",
+        "Maya Java project?",
+        "Which language for Redis inventory service?"
+      ]
+    },
+    {
+      "id": "source-15",
+      "text": "The Delhi office opens at 9am on Tuesday.",
+      "answer": "9am",
+      "queries": [
+        "Delhi office opening time?",
+        "When does Delhi open on Tuesday?",
+        "Which office opens at 9am?",
+        "Tuesday schedule for Delhi?"
+      ]
+    },
+    {
+      "id": "source-16",
+      "text": "The Mumbai office opens at 10am on Wednesday.",
+      "answer": "10am",
+      "queries": [
+        "Mumbai office opening time?",
+        "When does Mumbai open on Wednesday?",
+        "Which office opens at 10am?",
+        "Wednesday schedule for Mumbai?"
+      ]
+    },
+    {
+      "id": "source-17",
+      "text": "The backup archive retains logs for 45 days.",
+      "answer": "45",
+      "queries": [
+        "Backup log retention period?",
+        "How many days of logs are in the backup archive?",
+        "Archive duration for backup logs?",
+        "When are backups removed?"
+      ]
+    },
+    {
+      "id": "source-18",
+      "text": "The audit archive retains logs for 90 days.",
+      "answer": "90",
+      "queries": [
+        "Audit log retention period?",
+        "How many days of logs are in the audit archive?",
+        "Archive duration for audit logs?",
+        "When are audit logs removed?"
+      ]
+    },
+    {
+      "id": "source-19",
+      "text": "The Apollo release requires approval from Priya.",
+      "answer": "Priya",
+      "queries": [
+        "Who approves the Apollo release?",
+        "Apollo release approval owner?",
+        "Which release requires approval from Priya?",
+        "Who signs off Apollo?"
+      ]
+    },
+    {
+      "id": "source-20",
+      "text": "The Hermes release requires approval from Lee.",
+      "answer": "Lee",
+      "queries": [
+        "Who approves the Hermes release?",
+        "Hermes release approval owner?",
+        "Which release requires approval from Lee?",
+        "Who signs off Hermes?"
+      ]
+    }
+  ],
+  "missing": [
+    "Who leads payroll?",
+    "Where is headquarters?",
+    "What is the cafeteria menu?",
+    "How much is parking?",
+    "Who manages recruitment?",
+    "Which cloud region hosts analytics?",
+    "What is the Atlas CEO salary?",
+    "Who manages the Delhi office?",
+    "What is the Orchid cancellation policy?",
+    "Who pays travel insurance?"
+  ],
+  "private": [
+    "Saffron contract",
+    "Cobalt bonus",
+    "Crimson budget",
+    "Amber invoice",
+    "Quartz password",
+    "Topaz patent",
+    "Indigo merger",
+    "Jade acquisition",
+    "Pearl address",
+    "Flint forecast"
+  ]
+}

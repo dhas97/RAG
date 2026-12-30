@@ -1,6 +1,6 @@
 import json, os, re, hashlib
 import numpy as np
-from sqlalchemy import select, update, delete, literal_column
+from sqlalchemy import select, update, delete, literal_column, func
 from sqlalchemy.orm import contains_eager, defer
 from database import sqlite, db
 from models import Document, DocumentChunk, Memo, now
@@ -125,10 +125,26 @@ def cosine(a, b):
     return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-12))
 
 
-def retrieve(s, uid, q, vector, k):
+def keyword_matches(s, qs, q, n):
+    terms = list(dict.fromkeys(words(q)))[:48]
+    if not terms:
+        return []
+    if not sqlite:
+        # Same constant configuration and expression as the persistent GIN index.
+        language = literal_column("'english'::regconfig")
+        vector = func.to_tsvector(language, DocumentChunk.text)
+        query = func.websearch_to_tsquery(
+            language, " OR ".join('"' + term + '"' for term in terms)
+        )
+        return s.scalars(
+            qs.where(vector.bool_op("@@")(query))
+            .order_by(func.ts_rank_cd(vector, query).desc(), DocumentChunk.id)
+            .options(defer(DocumentChunk.embedding), defer(DocumentChunk.parent_text))
+            .limit(n)
+        ).all()
+
     from rank_bm25 import BM25Plus
 
-    qs = visible(uid)
     rows = s.scalars(
         qs.order_by(DocumentChunk.id).options(
             defer(DocumentChunk.embedding), defer(DocumentChunk.parent_text)
@@ -137,15 +153,37 @@ def retrieve(s, uid, q, vector, k):
     if not rows:
         return []
     tokens = [words(c.text) or [""] for c in rows]
-    terms = words(q)
     scores = BM25Plus(tokens).get_scores(terms)
-    ranks = [
-        [
-            rows[i]
-            for i in sorted(range(len(rows)), key=lambda i: -scores[i])
-            if set(terms).intersection(tokens[i])
-        ][: k * 4]
-    ]
+    return [
+        rows[i]
+        for i in sorted(range(len(rows)), key=lambda i: -scores[i])
+        if set(terms).intersection(tokens[i])
+    ][:n]
+
+
+def rerank(q, candidates):
+    """CPU-only token and adjacent-pair coverage with a prior for the fused rank."""
+    terms = words(q)
+    unique = set(terms)
+    pairs = set(zip(terms, terms[1:]))
+
+    def score(item):
+        i, c = item
+        tokens = words(c.text)
+        coverage = len(unique.intersection(tokens)) / max(1, len(unique))
+        adjacency = len(pairs.intersection(zip(tokens, tokens[1:]))) / max(
+            1, len(pairs)
+        )
+        return 0.45 / (i + 1) + coverage + 0.4 * adjacency
+
+    return [c for _, c in sorted(enumerate(candidates), key=score, reverse=True)]
+
+
+def retrieve(s, uid, q, vector, k, use_rerank=None):
+    if use_rerank is None:
+        use_rerank = os.getenv("RERANK") == "1"
+    qs = visible(uid)
+    ranks = [keyword_matches(s, qs, q, k * 4)]
     if vector is not None:
         vectors = qs.where(DocumentChunk.embedding.is_not(None))
         if not sqlite:
@@ -178,10 +216,13 @@ def retrieve(s, uid, q, vector, k):
             fused[c.id] = fused.get(c.id, 0) + 1 / (60 + i)
     selected = s.scalars(
         qs.where(
-            DocumentChunk.id.in_(sorted(fused, key=fused.get, reverse=True)[:k])
+            DocumentChunk.id.in_(
+                sorted(fused, key=fused.get, reverse=True)[: k * 4 if use_rerank else k]
+            )
         ).options(contains_eager(DocumentChunk.document))
     ).all()
-    return sorted(selected, key=lambda c: -fused[c.id])
+    ordered = sorted(selected, key=lambda c: (-fused[c.id], c.id))
+    return rerank(q, ordered)[:k] if use_rerank else ordered
 
 
 def semantic(s, scope, v):
@@ -282,7 +323,8 @@ async def ask(client, uid, req, key):
         EMBED,
         SUMMARY_SYSTEM if summary else SYSTEM,
         passages[0].document_id if passages else None,
-        "v3",
+        "v4",
+        os.getenv("RERANK"),
         OFFLINE,
         req.top_k,
         req.use_query_transform,

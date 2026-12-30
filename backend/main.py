@@ -15,6 +15,8 @@ from models import Access, Document, DocumentChunk, Job, Usage, Memo, now
 from controls import Fault, digest, limit, reserve, trace, log, enqueue
 from pipeline import ask, OFFLINE, corpus
 from telemetry import span
+from admin_api import routes, is_admin
+from models import User
 
 
 class Login(BaseModel):
@@ -25,6 +27,7 @@ class Login(BaseModel):
 class Session(BaseModel):
     token: str
     expires: datetime
+    admin: bool
 
 
 class Chat(BaseModel):
@@ -134,7 +137,17 @@ async def respond(request, call_next):
             Fault(500, "Request failed. Contact support with the request ID.")
         )
     ms = int(1000 * (time.monotonic() - start))
-    response.headers.update({"X-Request-ID": trace.get(), "Cache-Control": "no-store"})
+    if os.getenv("RENDER_GIT_COMMIT"):
+        response.headers["X-Release"] = os.environ["RENDER_GIT_COMMIT"][:12]
+    response.headers.update(
+        {
+            "X-Request-ID": trace.get(),
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        }
+    )
     log(
         "request",
         route=getattr(request.scope.get("route"), "path", "unknown"),
@@ -157,7 +170,7 @@ async def login(body: Login, request: Request) -> Session:
     ip = request.client.host if request.client else "internal"
     if os.getenv("TRUST_NGINX") == "1":
         ip = request.headers.get("x-real-ip", ip)
-    return Session(**await authenticate(body, ip))
+    return Session(**await authenticate(body, ip), admin=is_admin(body.username))
 
 
 async def identity(request: Request):
@@ -170,6 +183,20 @@ async def identity(request: Request):
 
 
 Owner = Annotated[int, Depends(identity)]
+
+
+async def admin(uid: Owner):
+    username = await db(
+        lambda s: s.scalar(
+            select(User.username).where(User.id == uid, User.is_active.is_(True))
+        )
+    )
+    if not is_admin(username):
+        raise Fault(403, "Administrator access required.")
+    return uid
+
+
+app.include_router(routes(admin))
 Key = Annotated[
     str | None, Header(alias="Idempotency-Key", min_length=1, max_length=128)
 ]
@@ -371,5 +398,5 @@ def metrics(s):
 
 
 @app.get("/metrics")
-async def report():
+async def report(uid: int = Depends(admin)):
     return PlainTextResponse(await db(metrics))

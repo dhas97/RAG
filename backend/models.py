@@ -39,6 +39,16 @@ class Base(DeclarativeBase):
     pass
 
 
+class Invitation(Base):
+    __tablename__ = "api_invitation"
+    id = Column(Integer, primary_key=True)
+    issuer_id = Column(ForeignKey("auth_user.id"), nullable=False)
+    digest = Column(String(64), nullable=False, unique=True)
+    expires = Column(Timestamp, nullable=False)
+    redeemed = Column(Timestamp)
+    revoked = Column(Timestamp)
+
+
 json_value = JSON(none_as_null=True).with_variant(
     JSONB(none_as_null=True), "postgresql"
 )

@@ -1,17 +1,15 @@
 import { useState, useEffect, useRef } from "react";
 import Message from "./MessageBubble";
-export default function Chat({ api }) {
+export default function Chat({ api, admin }) {
+  const [evaluate, setEvaluate] = useState(false);
   const [history, setHistory] = useState([]);
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const bottom = useRef();
-  useEffect(
-    () => {
-      bottom.current?.scrollIntoView({ block: "nearest" });
-    },
-    [history, busy],
-  );
+  useEffect(() => {
+    bottom.current?.scrollIntoView({ block: "nearest" });
+  }, [history, busy]);
   async function ask(e) {
     e.preventDefault();
     if (!question.trim() || busy) return;
@@ -21,8 +19,13 @@ export default function Chat({ api }) {
       const result = await api("chat/", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question, use_query_transform: false }),
+        body: JSON.stringify({
+          question,
+          evaluate,
+          use_query_transform: false,
+        }),
       });
+      setEvaluate(false);
       setHistory((h) => [...h.slice(-19), { ...result, question }]);
       setQuestion("");
     } catch (e) {
@@ -52,6 +55,17 @@ export default function Chat({ api }) {
       </div>
       {error && <p role="alert">{error} Your question is saved below.</p>}
       <form onSubmit={ask}>
+        {admin && (
+          <label className="evaluate">
+            <input
+              type="checkbox"
+              checked={evaluate}
+              disabled={busy}
+              onChange={(e) => setEvaluate(e.target.checked)}
+            />{" "}
+            Evaluate this answer (extra Gemini call)
+          </label>
+        )}
         <label htmlFor="question">Ask a question</label>
         <textarea
           id="question"

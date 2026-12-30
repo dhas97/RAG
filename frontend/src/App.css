@@ -192,3 +192,49 @@ button:disabled {
     margin: 24px 0;
   }
 }
+.workspace[hidden] {
+  display: none;
+}
+header {
+  flex-wrap: wrap;
+}
+header strong {
+  margin-right: auto;
+}
+.evaluate input {
+  width: auto;
+  margin-right: 6px;
+}
+.evaluate {
+  font-size: 13px;
+}
+.admin {
+  max-width: 900px;
+  margin: auto;
+  padding: 0 5% 40px;
+}
+.admin article {
+  background: white;
+  padding: 20px;
+  border: 1px solid #dbe5df;
+  border-radius: 18px;
+  margin-bottom: 16px;
+  overflow-wrap: anywhere;
+}
+.admin h2 {
+  font-size: 18px;
+  margin: 0;
+}
+.admin .row {
+  flex-wrap: wrap;
+}
+.admin meter {
+  flex: 1;
+  min-width: 60px;
+}
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+  gap: 14px;
+  margin-top: 20px;
+}

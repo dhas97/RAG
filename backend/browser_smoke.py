@@ -35,6 +35,18 @@ def check(url, password):
             expect(page.locator("blockquote")).to_contain_text("Friday")
             expect(page.locator("summary")).to_contain_text("Page 1")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.get_by_role("button", name="Admin").click()
+            page.get_by_role("button", name="Create invite").click()
+            link = page.get_by_label("Invite link").input_value()
+            guest = browser.new_page()
+            guest.goto(link)
+            guest.get_by_label("Username").fill("guest" + str(width))
+            guest.get_by_label("Password").fill(secrets.token_urlsafe())
+            guest.get_by_role("button", name="Create account").click()
+            expect(guest.get_by_text("No documents yet.")).to_be_visible(timeout=15000)
+            expect(guest.get_by_role("button", name="Admin")).to_have_count(0)
+            guest.close()
+            page.get_by_role("button", name="Workspace").click()
             page.once("dialog", lambda dialog: dialog.accept())
             page.get_by_role("button", name="Delete guide.pdf").click()
             expect(page.get_by_text("No documents yet.")).to_be_visible()
@@ -46,6 +58,7 @@ def check(url, password):
 
 def run():
     os.environ.update(
+        ADMIN_USERNAME="reader",
         SECRET_KEY=secrets.token_hex(32),
         LOCAL_SQLITE="browser-" + secrets.token_hex(6) + ".sqlite3",
         EXTRACTIVE_ONLY="1",

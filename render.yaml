@@ -11,6 +11,8 @@ services:
         sync: false
       - key: FIRST_PASSWORD
         sync: false
+      - key: ADMIN_USERNAME
+        value: reader
       - key: GEMINI_API_KEY
         sync: false
       - key: CHAT_MODEL

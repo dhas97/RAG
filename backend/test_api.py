@@ -403,7 +403,88 @@ class Contracts(unittest.TestCase):
             204,
         )
         self.assertEqual(count(DocumentChunk) + count(Document) + count(Job), 0)
-        self.assertIn("rag_calls", self.client.get("/metrics").text)
+        self.assertEqual(self.client.get("/metrics").status_code, 401)
+        self.assertEqual(
+            self.client.get("/metrics", headers=self.headers).status_code, 403
+        )
+        with patch.dict(os.environ, ADMIN_USERNAME="alice"):
+            self.assertIn(
+                "rag_calls", self.client.get("/metrics", headers=self.headers).text
+            )
+
+    @patch.dict(os.environ, ADMIN_USERNAME="alice")
+    def test_invites_and_dashboard(self):
+        from models import Invitation
+
+        path = "/api/admin/invites/"
+        dashboard = "/api/admin/dashboard/"
+        other = self.login("bob")
+        self.assertEqual(self.client.get(dashboard, headers=other).status_code, 403)
+        self.assertEqual(self.client.post(path, headers=other).status_code, 403)
+        self.assertEqual(
+            self.client.get(dashboard, headers=self.headers).status_code, 200
+        )
+
+        def invite():
+            return self.client.post(path, headers=self.headers).json()
+
+        def redeem(link):
+            return self.client.post(
+                "/api/register/",
+                json={
+                    "username": "guest",
+                    "invite": link["token"],
+                    "password": "guest-test-password",
+                },
+            ).status_code
+
+        link = invite()
+        self.assertNotIn(
+            link["token"], self.client.get(path, headers=self.headers).text
+        )
+        self.assertNotEqual(first(Invitation).digest, link["token"])
+        self.assertEqual(
+            self.client.delete(
+                path + str(link["id"]) + "/", headers=self.headers
+            ).status_code,
+            204,
+        )
+        self.assertEqual(redeem(link), 400)
+        expired = invite()
+        execute(update(Invitation).values(expires=now()))
+        self.assertEqual(redeem(expired), 400)
+        link = invite()
+        self.assertEqual(redeem(link), 201)
+        self.assertEqual(redeem(link), 400)
+        self.assertFalse(
+            run_sync(
+                lambda s: s.scalar(select(User).filter_by(username="guest"))
+            ).is_staff
+        )
+        self.assertEqual(self.client.get(path, headers=self.headers).json(), [])
+
+    def test_search_index_visibility(self):
+        doc = add(Document, owner_id=self.a.id, name="index.txt", status="done")
+        add(DocumentChunk, document_id=doc.id, chunk_index=0, text="Albion relay")
+        self.assertEqual(len(run_sync(retrieve, self.a.id, "Albion", None, 3)), 1)
+        self.assertEqual(run_sync(retrieve, self.b.id, "Albion", None, 3), [])
+        execute(update(DocumentChunk).values(text="Juniper shuttle"))
+        self.assertEqual(run_sync(retrieve, self.a.id, "Albion", None, 3), [])
+        self.assertEqual(len(run_sync(retrieve, self.a.id, "Juniper", None, 3)), 1)
+        if engine.dialect.name == "postgresql":
+            from sqlalchemy import inspect
+
+            self.assertIn(
+                "chunk_fts_gin",
+                {i["name"] for i in inspect(engine).get_indexes("api_documentchunk")},
+            )
+
+    def test_ranking_benchmark(self):
+        from ranking_benchmark import compare
+
+        results = compare()
+        self.assertEqual(results["baseline"]["queries"], 80)
+        self.assertGreater(results["baseline"]["recall3"], 0.7)
 
     def test_password_change_revokes_session(self):
         from auth import hasher

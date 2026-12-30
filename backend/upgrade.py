@@ -31,7 +31,13 @@ def grant_role():
                 )
             )
         cursor.execute("GRANT USAGE ON SCHEMA public TO folio_runtime")
-        cursor.execute("GRANT SELECT ON auth_user TO folio_runtime")
+        cursor.execute("GRANT SELECT, INSERT ON auth_user TO folio_runtime")
+        cursor.execute(
+            "GRANT SELECT, INSERT, UPDATE, DELETE ON api_invitation TO folio_runtime"
+        )
+        cursor.execute(
+            "GRANT USAGE ON SEQUENCE auth_user_id_seq,api_invitation_id_seq TO folio_runtime"
+        )
         cursor.execute("GRANT UPDATE(password) ON auth_user TO folio_runtime")
         cursor.execute(
             "GRANT SELECT, INSERT, UPDATE, DELETE ON api_document,api_documentchunk,api_access,api_job,api_usage,api_memo TO folio_runtime"

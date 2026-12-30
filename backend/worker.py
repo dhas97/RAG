@@ -3,7 +3,17 @@ from pathlib import Path
 from datetime import timedelta
 from sqlalchemy import select, delete
 from database import db, serialize, insert
-from models import Document, DocumentChunk, Job, Memo, Access, Usage, User, now
+from models import (
+    Document,
+    DocumentChunk,
+    Job,
+    Memo,
+    Access,
+    Usage,
+    User,
+    Invitation,
+    now,
+)
 from controls import log, Fault
 from pipeline import OFFLINE, corpus
 from provider import call
@@ -189,6 +199,7 @@ async def execute(client, job):
 
 
 def cleanup(s):
+    s.execute(delete(Invitation).where(Invitation.expires < now() - timedelta(days=7)))
     s.execute(delete(Memo).where(Memo.expires < now()))
     s.execute(delete(Access).where(Access.expires < now()))
     s.execute(delete(Usage).where(Usage.at < now() - timedelta(days=30)))

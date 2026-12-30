@@ -12,9 +12,18 @@ def upgrade():
     connection = op.get_bind()
     inspector = sa.inspect(connection)
     existing = set(inspector.get_table_names())
-    tables = set(Base.metadata.tables)
+    tables = {
+        "api_job",
+        "api_access",
+        "api_document",
+        "api_documentchunk",
+        "api_usage",
+        "api_memo",
+        "auth_user",
+    }
+    baseline = [t for t in Base.metadata.sorted_tables if t.name in tables]
     if existing & tables:
-        for table in Base.metadata.sorted_tables:
+        for table in baseline:
             if table.name not in existing or not set(table.columns.keys()) <= {
                 c["name"] for c in inspector.get_columns(table.name)
             }:
@@ -32,7 +41,7 @@ def upgrade():
         return
     if connection.dialect.name == "postgresql":
         op.execute("CREATE EXTENSION IF NOT EXISTS vector")
-    Base.metadata.create_all(connection)
+    Base.metadata.create_all(connection, tables=baseline)
 
 
 def downgrade():

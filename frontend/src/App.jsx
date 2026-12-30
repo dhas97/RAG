@@ -2,11 +2,18 @@ import { useState, useEffect, useCallback } from "react";
 import Chat from "./components/ChatInterface";
 import Library from "./components/DocumentUpload";
 
+import Admin from "./components/Admin";
+const initialInvite = new URLSearchParams(location.hash.slice(1)).get("invite");
+if (initialInvite) history.replaceState(null, "", location.pathname);
+
 export default function App() {
+  const [invite, setInvite] = useState(initialInvite);
+  const [monitor, showMonitor] = useState(false);
   const [session, setSession] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const expire = useCallback(() => {
+    showMonitor(false);
     setSession(null);
     setError("Session expired. Sign in again.");
   }, []);
@@ -44,13 +51,21 @@ export default function App() {
     setBusy(true);
     setError("");
     try {
+      const credentials = Object.fromEntries(new FormData(e.currentTarget));
+      showMonitor(false);
+      if (invite) {
+        await api("register/", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...credentials, invite }),
+        });
+        setInvite(null);
+      }
       setSession(
         await api("login/", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(
-            Object.fromEntries(new FormData(e.currentTarget)),
-          ),
+          body: JSON.stringify(credentials),
         }),
       );
     } catch (e) {
@@ -64,11 +79,22 @@ export default function App() {
       <main className="login">
         <form onSubmit={login}>
           <strong>◩ &nbsp; Folio</strong>
-          <h1>Sign in</h1>
+          <h1>{invite ? "Join Folio" : "Sign in"}</h1>
+          {invite && (
+            <p>
+              Choose a username of 3–64 letters, digits, dots, underscores or
+              hyphens and a password of 16–128 characters.
+            </p>
+          )}
           <p>Search and ask questions about your private documents.</p>
           <label>
             Username
-            <input required name="username" autoComplete="username" />
+            <input
+              required
+              pattern={invite ? "[a-zA-Z0-9_.\\-]{3,64}" : undefined}
+              name="username"
+              autoComplete="username"
+            />
           </label>
           <label>
             Password
@@ -76,13 +102,31 @@ export default function App() {
               required
               name="password"
               type="password"
-              autoComplete="current-password"
+              minLength={invite ? 16 : undefined}
+              maxLength={invite ? 128 : undefined}
+              autoComplete={invite ? "new-password" : "current-password"}
             />
           </label>
           {error && <p role="alert">{error}</p>}
           <button disabled={busy}>
-            {busy ? "Signing in…" : "Open workspace →"}
+            {busy
+              ? "Please wait…"
+              : invite
+                ? "Create account"
+                : "Open workspace →"}
           </button>
+          {invite && (
+            <button
+              type="button"
+              className="quiet"
+              onClick={() => {
+                setInvite(null);
+                setError("");
+              }}
+            >
+              Back to sign in
+            </button>
+          )}
         </form>
       </main>
     );
@@ -90,6 +134,11 @@ export default function App() {
     <>
       <header>
         <strong>◩ &nbsp; Folio</strong>
+        {session.admin && (
+          <button className="quiet" onClick={() => showMonitor(!monitor)}>
+            {monitor ? "Workspace" : "Admin"}
+          </button>
+        )}
         <button
           className="quiet"
           onClick={async () => {
@@ -106,9 +155,10 @@ export default function App() {
         </button>
       </header>
       {error && <p role="alert">{error}</p>}
-      <main className="workspace">
+      {monitor && session.admin && <Admin api={api} />}
+      <main hidden={monitor} className="workspace">
         <Library api={api} />
-        <Chat api={api} />
+        <Chat admin={session.admin} api={api} />
       </main>
     </>
   );

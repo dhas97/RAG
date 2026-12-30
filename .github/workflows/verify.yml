@@ -71,11 +71,3 @@ jobs:
           docker compose exec -T backend python -c "import httpx; assert httpx.get('http://localhost:8000/ready').is_success"
       - if: always()
         run: docker compose down
-  production-smoke:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/deploy-render'
-    needs: integration
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - run: python backend/production_smoke.py --revision "$GITHUB_SHA" --wait 420

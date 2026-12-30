@@ -28,7 +28,6 @@ else:
     options = {
         "connect_timeout": 15,
         "sslmode": env("POSTGRES_SSLMODE", "prefer"),
-        "options": "-c statement_timeout=30000",
     }
     if params:
         options.update(
@@ -64,6 +63,14 @@ if sqlite:
         event.listen(
             target, "begin", lambda conn: conn.exec_driver_sql("BEGIN IMMEDIATE")
         )
+else:
+    # Neon transaction pooling rejects statement_timeout in the startup packet.
+    # SET LOCAL also prevents the setting leaking to another pool client.
+    def set_query_timeout(connection):
+        connection.exec_driver_sql("SET LOCAL statement_timeout = '30s'")
+
+    for target in (engine, async_engine.sync_engine):
+        event.listen(target, "begin", set_query_timeout)
 
 Session = sessionmaker(engine, expire_on_commit=False)
 AsyncSession = async_sessionmaker(async_engine, expire_on_commit=False)

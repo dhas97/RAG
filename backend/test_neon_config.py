@@ -1,3 +1,6 @@
+import os
+import subprocess
+import sys
 import traceback
 import unittest
 
@@ -5,6 +8,34 @@ from neon_config import parse_neon_url
 
 
 class NeonSettingsTests(unittest.TestCase):
+    def test_pooler_connect_args(self):
+        # Isolate import-time engine settings from SQLite and CI's direct database.
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                """
+from database import engine, async_engine, options, set_query_timeout
+from sqlalchemy import event
+assert "options" not in options
+assert options["sslmode"] == "verify-full"
+assert options["channel_binding"] == "require"
+for target in (engine, async_engine.sync_engine):
+    assert event.contains(target, "begin", set_query_timeout)
+""",
+            ],
+            cwd=os.path.dirname(__file__),
+            env=dict(
+                os.environ,
+                LOCAL_SQLITE="",
+                NEON_URL=(
+                    "postgresql://reader:fixture@ep-test-pooler.example.com/demo"
+                    "?sslmode=require&channel_binding=require"
+                ),
+            ),
+            check=True,
+        )
+
     def test_complete_url(self):
         params = parse_neon_url(
             ' "postgresql://reader:demo%40test@db.example.com:5432/demo'

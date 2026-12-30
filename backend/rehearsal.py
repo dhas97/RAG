@@ -2,8 +2,8 @@
 
 import os
 from fastapi.testclient import TestClient
-from sqlalchemy import select
-from database import engine, run_sync
+from sqlalchemy import select, text
+from database import db, engine, run_sync
 from models import DocumentChunk, Job
 from upgrade import migrate
 from main import app
@@ -18,6 +18,12 @@ migrate()
 migrate()
 headers = {"Authorization": "Bearer " + os.environ["FIXTURE_TOKEN"]}
 with TestClient(app) as client:
+
+    def timeout(session):
+        return session.scalar(text("SHOW statement_timeout"))
+
+    assert run_sync(timeout) == "30s"
+    assert client.portal.call(db, timeout) == "30s"
     docs = client.get("/api/documents/", headers=headers).raise_for_status().json()
     assert len(docs) == 1 and docs[0]["name"] == "old.txt"
     login = client.post(
